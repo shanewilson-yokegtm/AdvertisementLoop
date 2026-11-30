@@ -21,7 +21,7 @@ const ID = z.string().min(3).max(120);
 const READ = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 
-export const TOOL_NAMES = ['whoami', 'brand_pack', 'list_ads', 'get_ad', 'feedback_inbox', 'create_ad', 'request_upload_urls', 'save_version', 'save_pending_version',
+export const TOOL_NAMES = ['list_asset_folders', 'get_asset_folder', 'create_asset_folder', 'set_concept_preview', 'link_folder_asset', 'approve_ad_concept', 'set_folder_rendition', 'approve_asset_folder', 'whoami', 'brand_pack', 'list_ads', 'get_ad', 'feedback_inbox', 'create_ad', 'request_upload_urls', 'attach_editable_source', 'save_version', 'save_pending_version',
   'add_feedback', 'decide_feedback', 'regenerate_ad', 'start_revision', 'get_revision', 'complete_revision', 'fail_revision', 'revert_ad', 'list_slack_channels', 'post_to_slack', 'higgsfield_usage', 'higgsfield_generate', 'higgsfield_regenerate', 'higgsfield_status', ...CAMPAIGN_TOOL_NAMES] as const;
 
 export function buildMcpServer(db: SupabaseClient, actor: Actor, appUrl: string, call: Call = (m, p, b, q) => handle(db, actor, m, p, b ?? null, new URLSearchParams(q || {}), appUrl)) {
@@ -30,11 +30,20 @@ export function buildMcpServer(db: SupabaseClient, actor: Actor, appUrl: string,
       'Read brand_pack before writing copy. Owners (and Shane as admin) change their own ads; everyone can read and comment. ' +
       'Saving is not approval; final approval happens in the app. Never invent ids or links: report only what tools return. ' +
       'higgsfield_generate costs money and post_to_slack posts publicly: ask the person first, every time. ' +
-      'Campaign tools share the campaign memo and revision across teammates. Hosting preparation is separate from the legacy launch memo/deploymentPlan. campaign_prepare is a read-only GET that computes the current review packet without writing or persisting anything; use it even when the person says read-only. Campaign approval and launch authorization are separate; firm execution adapters are not connected.',
+      'Campaign tools share the campaign memo and revision across teammates. campaign_prepare is a read-only GET that computes the current review packet without writes. Native Meta publication consumes that saved preparation directly: inspect campaign_publication_plan, preserve its structured measurement agreement, and authorize only after the person explicitly requests real publication with delivery OFF. Resume campaign_publish_paused with the same authorization ID. Connection configuration is not operational verification; report actual blockers and observed results. Unknown effects require explicit reconciliation, never a replacement create. Native publication cannot activate. Legacy launch adapters remain disconnected and must not substitute for native publication.',
   });
   registerCampaignTools(s, db, actor);
   const reg = (name: string, cfg: { title: string; description: string; inputSchema?: z.ZodRawShape; annotations: Record<string, boolean> }, cb: (args: any) => Promise<unknown>) =>
     s.registerTool(name, { title: cfg.title, description: cfg.description, inputSchema: cfg.inputSchema ?? {}, annotations: { title: cfg.title, ...cfg.annotations } }, (args: any) => run(() => cb(args)));
+
+  reg('list_asset_folders', { title: 'List asset folders', description: 'Concept folders with production state, exact rendition members and current publishing readiness. Approved single files do not constitute an approved folder.', annotations: READ }, () => call('GET', ['creative-packages']));
+  reg('get_asset_folder', { title: 'Get an asset folder', description: 'Read a concept folder, exact version members and readiness blockers.', inputSchema: { folder_id: z.string().uuid() }, annotations: READ }, a => call('GET', ['creative-packages', a.folder_id]));
+  reg('create_asset_folder', { title: 'Submit a concept for review', description: 'Submit one polished saved concept preview to the Library. Draft and revise in Claude first; this atomically creates its folder and binds the exact preview. Stop for human concept approval before producing other sizes.', inputSchema: { name: z.string().min(1).max(160), kind: z.enum(['static', 'motion']), version_id: ID }, annotations: WRITE }, a => call('POST', ['creative-packages'], { name: a.name, kind: a.kind, versionId: a.version_id }));
+  reg('set_concept_preview', { title: 'Set the concept preview', description: 'Owner/admin only. Pin one polished saved preview to a concept awaiting review. The approved exact preview cannot be changed.', inputSchema: { folder_id: z.string().uuid(), version_id: ID }, annotations: WRITE }, a => call('POST', ['creative-packages', a.folder_id, 'set-concept'], { versionId: a.version_id }));
+  reg('link_folder_asset', { title: 'Group an existing asset', description: 'Owner/admin only. Explicitly associate an existing asset with its working concept folder. Does not approve a concept or file, generate media, or assign a production rendition.', inputSchema: { folder_id: z.string().uuid(), asset_id: ID }, annotations: WRITE }, a => call('POST', ['creative-packages', a.folder_id, 'assets'], { assetId: a.asset_id }));
+  reg('approve_ad_concept', { title: 'Approve an ad concept', description: 'Approver decision on the concept only. Returns the production sizes to generate; does not approve finished assets or invoke a paid renderer.', inputSchema: { folder_id: z.string().uuid() }, annotations: WRITE }, a => call('POST', ['creative-packages', a.folder_id, 'approve-concept'], {}));
+  reg('set_folder_rendition', { title: 'Set a folder rendition', description: 'Pin an exact saved version to a working concept folder. Finished folders are immutable; a file must have the right native dimensions and kind.', inputSchema: { folder_id: z.string().uuid(), format: z.enum(['square', 'feed45', 'stories', 'reels', 'vertical']).describe('Stories and Reels are separate portrait files. vertical is the legacy Stories alias.'), version_id: ID }, annotations: WRITE }, a => call('POST', ['creative-packages', a.folder_id, 'renditions'], { format: a.format, versionId: a.version_id }));
+  reg('approve_asset_folder', { title: 'Approve finished asset folder', description: 'Approver only, after reviewing composition and safe zones for each exact file, including separate Stories and Reels layouts. Server decodes actual media and checks checksums, dimensions, file approvals and completeness before marking the folder approved. Any failure blocks.', inputSchema: { folder_id: z.string().uuid() }, annotations: WRITE }, a => call('POST', ['creative-packages', a.folder_id, 'approve'], {}));
 
   reg('whoami', { title: 'Who am I', description: 'Your Ad Studio name and role (viewer, creator, approver or admin).', annotations: READ }, () => call('GET', ['me']));
   reg('brand_pack', { title: 'Yoke brand pack', description: 'Voice, allowed product claims, CTA and visual rules. Read before writing any ad.', annotations: READ }, () => call('GET', ['brand']));
@@ -45,15 +54,15 @@ export function buildMcpServer(db: SupabaseClient, actor: Actor, appUrl: string,
   reg('feedback_inbox', { title: 'Feedback inbox', description: 'Ads you own with feedback waiting for your approve/reject. Admins may pass scope "all".',
     inputSchema: { scope: z.enum(['mine', 'all']).optional() }, annotations: READ }, a => call('GET', ['inbox'], null, { scope: a.scope || 'mine' }));
 
-  reg('create_ad', { title: 'Create an ad', description: 'Start a new ad you own (no media yet). Then request_upload_urls and save_version.',
-    inputSchema: { concept_name: z.string().min(1).max(200), kind: z.enum(['static', 'motion', 'video']), format: FORMAT }, annotations: WRITE },
-    a => call('POST', ['assets'], { concept_name: a.concept_name, kind: a.kind, format: a.format }));
+  reg('create_ad', { title: 'Create an ad', description: 'Create a Library asset only once its polished files are ready to upload for review. Keep exploration and unfinished concept drafts in Claude. Then request_upload_urls and save_version; for additional production formats supply the approved folder_id.',
+    inputSchema: { concept_name: z.string().min(1).max(200), kind: z.enum(['static', 'motion', 'video']), format: FORMAT, folder_id: z.string().uuid().optional().describe('Approved concept folder for an additional production asset') }, annotations: WRITE },
+    a => call('POST', ['assets'], { concept_name: a.concept_name, kind: a.kind, format: a.format, ...(a.folder_id ? { folderId: a.folder_id } : {}) }));
   reg('request_upload_urls', { title: 'Get upload URLs', description: 'Short-lived signed PUT URLs for media, poster and editable source files, scoped to one ad you own. ' +
       'Upload the real bytes with the given content-type, then call save_version with the returned paths. Report the true type; never rename WebM to MP4.',
     inputSchema: { asset_id: ID, files: z.array(z.object({ name: z.string().max(80), content_type: z.string().max(60) })).min(1).max(10) }, annotations: WRITE },
     a => call('POST', ['assets', a.asset_id, 'uploads'], { files: a.files }));
   reg('save_version', { title: 'Save a version', description: 'Create the next version from uploaded files. The server checks the bytes exist with the claimed type. ' +
-      'For revisions pass parent_version_id: a newer version saved by someone else is refused (conflict), never overwritten. Same idempotency_key returns the same version.',
+      'A finished version requires editable_path for its uploaded SVG/HTML/JSON/text/project ZIP. For revisions pass parent_version_id: a newer version saved by someone else is refused (conflict), never overwritten. Same idempotency_key returns the same version.',
     inputSchema: {
       asset_id: ID, file_path: z.string().max(300), content_type: z.string().max(60), poster_path: z.string().max(300).optional(), editable_path: z.string().max(300).optional(),
       parent_version_id: ID.optional(), processing_id: z.string().uuid().optional().describe('The revision this version completes (from start_revision)'), revision_note: z.string().max(1000).optional(), width: z.number().int().positive().max(10000).optional(), height: z.number().int().positive().max(10000).optional(),
@@ -61,6 +70,10 @@ export function buildMcpServer(db: SupabaseClient, actor: Actor, appUrl: string,
       qa: z.array(z.record(z.string(), z.any())).max(30).optional(), idempotency_key: z.string().min(8).max(120),
     }, annotations: { ...WRITE, idempotentHint: true } },
     ({ asset_id, ...b }) => call('POST', ['assets', asset_id, 'versions'], b));
+  reg('attach_editable_source', { title: 'Recover an existing version’s source', description: 'Owner/admin only. Attach an uploaded, verified exact original project to a version missing editable source. ' +
+      'Does not change creative, ownership, review or version number. Explain how you matched this source to the exact version. Existing source cannot be replaced; same path is safe to retry.',
+    inputSchema: { asset_id: ID, version_id: ID, editable_path: z.string().min(3).max(300), note: z.string().min(1).max(1000) }, annotations: { ...WRITE, idempotentHint: true } },
+    ({ asset_id, ...b }) => call('POST', ['assets', asset_id, 'sources'], b));
   reg('save_pending_version', { title: 'Save a pending version', description: 'Record an unfinished render or brief honestly as Pending (no media). Not a finished ad.',
     inputSchema: { asset_id: ID, note: z.string().min(1).max(1000), spec: z.record(z.string(), z.any()).optional(), idempotency_key: z.string().min(8).max(120) }, annotations: { ...WRITE, idempotentHint: true } },
     a => call('POST', ['assets', a.asset_id, 'versions'], { render_state: 'pending', render_note: a.note, spec: a.spec ?? null, idempotency_key: a.idempotency_key }));

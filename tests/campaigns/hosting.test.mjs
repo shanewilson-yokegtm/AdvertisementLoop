@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load } from './load.mjs';
 const {emptyHostingBrief,hostingBriefSchema}=load('src/lib/campaigns/hosting-contracts.ts');
-const {compileHosting,assertHostingContinuity}=load('src/lib/campaigns/hosting.ts');
+const {compileHosting,assertHostingContinuity,hostingCampaignLabel}=load('src/lib/campaigns/hosting.ts');
 const campaign={id:'yc_123456789012345678901234',title:'Fixture only',revision:2};
 const ad=(key='upkeep_static')=>({key,conceptKey:'workflow_upkeep',variantKey:'original',kind:'static',disposition:'included',
   primaryText:'For workflow builders',headline:'The upkeep stayed',cta:'Learn more',renditions:[{format:'feed45',assetId:'fixture-asset',versionId:'fixture-asset_v1'}]});
@@ -28,6 +28,7 @@ test('same pinned inputs compile identically; title changes preserve analysis jo
   assert.equal(p.manifest.ads[0].adKey,renamed.manifest.ads[0].adKey);
   assert.equal(p.manifest.ads[0].destination,renamed.manifest.ads[0].destination);
   assert.equal(p.manifest.campaignLabel,renamed.manifest.campaignLabel);
+  assert.equal(p.manifest.campaignLabel,hostingCampaignLabel(campaign.id,b));
   assert.notEqual(p.manifest.manifestHash,renamed.manifest.manifestHash);
   const u=new URL(p.manifest.ads[0].destination);assert.equal(u.searchParams.get('utm_campaign'),campaign.id);
   assert.equal(u.searchParams.get('ref'),'partner');assert.equal(u.hash,'#signup');assert.equal(u.searchParams.has('UTM_CONTENT'),false);
@@ -86,6 +87,33 @@ test('landing test wiring and budget limitations remain visible without blocking
   b.experiment.allocation='platform_optimized';assert.equal(compileHosting(campaign,b,[fact]).manifest.status,'needs_input');
   assert.equal(hostingBriefSchema.safeParse({...b,budget:{...b.budget,amountMinor:0.1}}).success,false);
 });
+
+test('new creative and missing-format handoffs resume only with exact saved renditions and separate approval',()=>{
+  const b=fixture();b.ads[0].renditions=[];
+  let packet=compileHosting(campaign,b,[]);
+  assert.equal(packet.manifest.status,'needs_input');
+  assert.ok(packet.manifest.issues.some(i=>i.id.endsWith('.missing')));
+  // A creative return supplies a saved version. Generation/save is still not approval.
+  b.ads[0].renditions=[{format:'feed45',assetId:fact.assetId,versionId:fact.versionId}];
+  packet=compileHosting({...campaign,revision:3},b,[{...fact,approved:false}]);
+  assert.equal(packet.manifest.status,'ready_for_review');
+  assert.ok(packet.manifest.issues.some(i=>i.id.endsWith('.approval')));
+  assert.equal(packet.manifest.launchReady,false);
+  const savedCopy={primaryText:b.ads[0].primaryText,headline:b.ads[0].headline,cta:b.ads[0].cta};
+  b.requiredFormats.push('vertical');
+  packet=compileHosting(campaign,b,[fact]);
+  assert.ok(packet.manifest.issues.some(i=>i.id==='upkeep_static.vertical.missing'));
+  const vertical={...fact,assetId:'format_asset',versionId:'format_asset_v1',height:1920,approved:false};
+  b.ads[0].renditions.push({format:'vertical',assetId:vertical.assetId,versionId:vertical.versionId});
+  packet=compileHosting({...campaign,revision:4},b,[fact,vertical]);
+  assert.equal(packet.manifest.ads[0].media.length,2);
+  assert.ok(packet.manifest.issues.some(i=>i.id==='upkeep_static.vertical.approval'));
+  packet=compileHosting({...campaign,revision:4},b,[fact,{...vertical,approved:true}]);
+  assert.equal(packet.manifest.issues.some(i=>i.id.endsWith('.approval')),false);
+  for(const [k,v] of Object.entries(savedCopy))assert.equal(packet.manifest.ads[0][k],v);
+  assert.equal(packet.manifest.ads[0].conceptKey,b.ads[0].conceptKey);
+  assert.equal(packet.manifest.ads[0].media.find(m=>m.format==='feed45').versionId,fact.versionId);
+});
 test('CSV handles quotes, line breaks and spreadsheet formulas and carries the manifest hash',()=>{
   const b=fixture();b.destination='https://example.test/"quote"';
   const p=compileHosting({...campaign,id:'=SUM(1,2)'},b,[fact]);
@@ -99,6 +127,12 @@ test('draft-only hosting commands cannot approve or authorize spend',()=>{
   const actor={user_id:'creator',role:'creator',display_name:'Creator'};
   const saved=applyCommand(initial,{type:'save_preparation',preparation:fixture()},actor);
   assert.equal(saved.status,'draft');assert.equal(saved.approval,null);assert.equal(saved.launch,null);
+  assert.equal(saved.title,hostingCampaignLabel(initial.id,saved.preparation));
+  const named=applyCommand({...saved,title:'Old free-form title'},{type:'apply_naming'},actor);
+  assert.equal(named.title,saved.title);assert.equal(named.id,saved.id);
+  assert.deepEqual(named.preparation,saved.preparation);
+  assert.throws(()=>applyCommand({...saved,status:'approved'},{type:'apply_naming'},actor),/draft/);
+  assert.throws(()=>applyCommand(initial,{type:'apply_naming'},actor),/identity/);
   assert.throws(()=>applyCommand(initial,{type:'save_preparation',preparation:fixture()},{...actor,role:'viewer'}),/creator/);
   assert.throws(()=>applyCommand({...initial,status:'approved'},{type:'save_preparation',preparation:fixture()},actor),/draft campaign/);
 });
@@ -119,4 +153,18 @@ test('creative/native arms map explicitly into exports and a changed audience ca
   b.ads[0].armKey='upkeep';const p=compileHosting(campaign,b,[fact]);
   assert.equal(p.manifest.ads[0].armKey,'upkeep');assert.equal(new URL(p.manifest.ads[0].destination).searchParams.get('yoke_arm'),'upkeep');
   const changed=compileHosting(campaign,{...b,audienceKey:'sales_leaders'},[fact]);assert.notEqual(changed.manifest.ads[0].adKey,p.manifest.ads[0].adKey);
+});
+
+test('one platform-optimized creative comparison preserves per-angle pages without claiming randomized allocation',()=>{
+  const b=fixture();b.destination=null;
+  b.experiment={kind:'creative_comparison',allocation:'platform_optimized',assignmentEvidenceRef:null,arms:[
+    {key:'work',destination:'https://example.test/work',weight:50},{key:'cost',destination:'https://example.test/cost',weight:50}]};
+  b.ads=[{...ad('work_static'),armKey:'work'},{...ad('cost_static'),conceptKey:'credit_cost',armKey:'cost'}];
+  const p=compileHosting(campaign,b,[fact]);
+  assert.equal(p.manifest.status,'ready_for_review');
+  assert.equal(p.manifest.experiment.allocation,'platform_optimized');
+  for (const a of p.manifest.ads) assert.equal(new URL(a.destination).pathname,'/'+a.armKey);
+  assert.equal(p.manifest.issues.some(i=>i.id==='destination'),false);
+  b.experiment.allocation='randomized_router';
+  assert.equal(compileHosting(campaign,b,[fact]).manifest.status,'needs_input','router allocation still needs a shared entry URL');
 });

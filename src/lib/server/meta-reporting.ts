@@ -1,11 +1,11 @@
 import { previousRange, validateRange, dateInZone, safeMediaUrl, type CreativeImage, type PerformanceData, type Period, type Insight, type Campaign, type AdSet, type Ad } from '../performance/model';
 
-type Config = { token: string; accountId: string; version: string };
+export type Config = { token: string; accountId: string; version: string; yokeFormFillConversionId?: string };
 export class MetaReportingError extends Error {
   constructor(public code: string, message: string, public status = 502) { super(message); }
 }
 const GRAPH = 'https://graph.facebook.com';
-const fields = 'date_start,date_stop,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,spend,impressions,reach,inline_link_clicks,actions';
+const fields = 'date_start,date_stop,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,spend,impressions,reach,inline_link_clicks,unique_outbound_clicks,unique_outbound_clicks_ctr,actions,conversions';
 /** The client has no mutation method. Pagination reconstructs the original request with a cursor:
  * provider next URLs and access_token query strings are never followed or logged. */
 export function graphReader(config: Config, fetcher: typeof fetch = fetch) {
@@ -83,12 +83,15 @@ export async function loadMetaPerformance(config: Config, range: Period, campaig
     graph.pages<AdSet>(`${accountPath}/adsets`, { fields: 'id,name,campaign_id,effective_status,daily_budget,lifetime_budget,optimization_goal,billing_event,start_time,end_time,attribution_spec,targeting,promoted_object' }),
     graph.pages<Ad>(`${accountPath}/ads`, { fields: 'id,name,campaign_id,adset_id,effective_status,creative{id,thumbnail_url,image_url,image_hash,video_id,body,title,url_tags,object_story_spec,asset_feed_spec}' }),
     insight(range, 'account', { fields: 'date_start,date_stop,spend,impressions,inline_link_clicks', breakdowns: 'publisher_platform' }),
+    graph.pages<{ id: string; name: string }>(`${accountPath}/customconversions`, { fields: 'id,name' }),
+    insight(range, 'account', { time_increment: '1' }),
+    insight(range, 'campaign', { time_increment: '1' }),
   ]);
   // Full-range ad metrics and provider account aggregate are required. A failed daily query
   // must not become a zero-filled trend; fail explicitly rather than fabricate dates.
-  for (const i of [0, 1, 2, 3]) if (results[i].status === 'rejected') throw (results[i] as PromiseRejectedResult).reason;
+  for (const i of [0, 1, 2, 3, 10, 11]) if (results[i].status === 'rejected') throw (results[i] as PromiseRejectedResult).reason;
   const warnings: string[] = [];
-  const labels = ['ad results', 'daily results', 'account totals', 'campaign totals', 'previous-period comparison', 'campaign settings', 'ad-set settings', 'creative previews', 'platform breakdown'];
+  const labels = ['ad results', 'daily results', 'account totals', 'campaign totals', 'previous-period comparison', 'campaign settings', 'ad-set settings', 'creative previews', 'platform breakdown', 'custom conversion definitions', 'daily account totals', 'daily campaign totals'];
   results.forEach((r, i) => { if (r.status === 'rejected') warnings.push(`${labels[i]} unavailable. ${r.reason instanceof MetaReportingError ? r.reason.message : 'Try refreshing.'}`); });
   const value = <T>(i: number, fallback: T): T => results[i].status === 'fulfilled' ? (results[i] as PromiseFulfilledResult<unknown>).value as T : fallback;
   const ads = value<Ad[]>(7, []);
@@ -96,9 +99,37 @@ export async function loadMetaPerformance(config: Config, range: Period, campaig
   catch { warnings.push('Full-resolution creative assets unavailable. Meta thumbnails are shown where available.'); }
   const knownIds = new Set(ads.map(a => a.id));
   for (const row of value<Insight[]>(0, [])) if (row.ad_id && !knownIds.has(row.ad_id)) { ads.push({ id: row.ad_id, name: row.ad_name || row.ad_id, campaign_id: row.campaign_id!, adset_id: row.adset_id! }); knownIds.add(row.ad_id); }
-  return { account, range, previousRange: before, source: 'meta', campaignId, fetchedAt: new Date().toISOString(), warnings,
+  const yokeFormFill = resolveYokeFormFill(value(9, []), value(6, []), [0, 2, 3, 10, 11].flatMap(i => value<Insight[]>(i, [])), config.yokeFormFillConversionId);
+  if (!yokeFormFill) warnings.push('YokeFormFill could not be identified uniquely. V3 conversions and CPL are unavailable; no generic Lead or other event is substituted.');
+  return { account, range, previousRange: before, source: 'meta', campaignId, fetchedAt: new Date().toISOString(), warnings, yokeFormFill,
     current: value(0, []), daily: value(1, []), accountTotal: value<Insight[]>(2, [])[0] || null,
     campaignTotals: value(3, []), previous: results[4].status === 'fulfilled' ? value<Insight[]>(4, [])[0] || { date_start: before.from, date_stop: before.to } : null,
+    accountDaily: value(10, []), campaignDaily: value(11, []),
     campaigns: value(5, []), adsets: value(6, []), ads, platforms: value(8, []),
   };
+}
+
+export function resolveYokeFormFill(customDefinitions: { id: string; name: string }[], adsets: AdSet[], rows: Insight[], configuredId?: string): PerformanceData['yokeFormFill'] {
+  const isYokeFormFill = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '') === 'yokeformfill';
+  const candidates = new Map<string, NonNullable<PerformanceData['yokeFormFill']>>();
+  for (const c of customDefinitions.filter(c => isYokeFormFill(c.name))) {
+    candidates.set(c.id, { ...c, actionType: `offsite_conversion.custom.${c.id}`, metric: 'actions', source: 'meta_name' });
+  }
+  // Named pixel events live in `conversions`, not the generic fb_pixel_custom action.
+  // Keep the exact provider spelling; never substitute all custom events or Lead.
+  const eventNames = adsets.map(s => s.promoted_object?.custom_event_str).filter((name): name is string => typeof name === 'string' && isYokeFormFill(name));
+  for (const row of rows) {
+    for (const action of row.conversions || []) {
+      const name = action.action_type.match(/^offsite_conversion\.fb_pixel_custom\.(.+)$/)?.[1];
+      if (name && isYokeFormFill(name)) eventNames.push(name);
+    }
+  }
+  for (const name of eventNames) {
+    const actionType = `offsite_conversion.fb_pixel_custom.${name}`;
+    candidates.set(actionType, { id: name, name, actionType, metric: 'conversions', source: 'meta_event' });
+  }
+
+  if (configuredId && !/^\d+$/.test(configuredId)) throw new MetaReportingError('configuration', 'YokeFormFill conversion ID must contain digits only.', 503);
+  const yokeFormFill = configuredId ? { id: configuredId, name: 'YokeFormFill', actionType: `offsite_conversion.custom.${configuredId}`, metric: 'actions' as const, source: 'configured' as const } : candidates.size === 1 ? [...candidates.values()][0] : null;
+  return yokeFormFill;
 }

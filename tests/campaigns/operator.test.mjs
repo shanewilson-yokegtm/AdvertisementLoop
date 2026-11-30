@@ -125,6 +125,9 @@ test('real Postgres + API: shared edits, exact assets, CAS, replay, imports and 
   await db.exec("update reviews set status='changes' where version_id='fixture-asset_v1'");
   await assert.rejects(send(admin,2,'unready-approve-0001',{type:'approve',fingerprint:saved.fingerprint}),/approved, ready/);
   await db.exec("update reviews set status='approved' where version_id='fixture-asset_v1'");
+  await db.exec("update assets set archived=true where id='fixture-asset'");
+  await assert.rejects(send(admin,2,'archived-approve-0001',{type:'approve',fingerprint:saved.fingerprint}),/non-archived/);
+  await db.exec("update assets set archived=false where id='fixture-asset'");
   const approved=await send(admin,2,'approve-plan-0001',{type:'approve',fingerprint:saved.fingerprint});
   assert.equal(approved.state.status,'approved');
   assert.equal((await send(admin,2,'approve-plan-0001',{type:'approve',fingerprint:saved.fingerprint})).repeated,true);
@@ -156,7 +159,10 @@ test('real Postgres + API: shared edits, exact assets, CAS, replay, imports and 
   assert.equal(race.filter(r=>r.status==='rejected').length,1);
   const tools=new Map(); const {registerCampaignTools}=load('src/lib/campaigns/mcp.ts');
   registerCampaignTools({registerTool:(name,cfg,fn)=>tools.set(name,{cfg,fn})},client,viewer);
-  assert.equal(tools.size,13);
+  assert.equal(tools.size,18);
+  assert.equal(tools.get('campaign_publication_plan').cfg.annotations.readOnlyHint,true);
+  assert.equal(tools.get('campaign_authorize_publication').cfg.annotations.readOnlyHint,false);
+  assert.equal(tools.get('campaign_publish_paused').cfg.annotations.readOnlyHint,false);
   const reply=await tools.get('campaign_report').fn({campaignId:id}); assert.equal(reply.isError,undefined);
   const denied=await tools.get('campaign_create').fn({title:'No',requestKey:'viewer-mcp-0001'}); assert.equal(denied.isError,true);
   // Hosting is a draft preparation workflow; it reuses the real service-only CAS/event store, not launch permission.
@@ -175,6 +181,20 @@ test('real Postgres + API: shared edits, exact assets, CAS, replay, imports and 
   assert.equal((await send(creator,8,'host-save-0001',{type:'save_preparation',preparation})).repeated,true);
   await assert.rejects(send(other,8,'host-stale-0001',{type:'save_preparation',preparation}),/changed/);
   const compiled=await api(viewer,'GET',[id,'preparation']);assert.equal(compiled.manifest.externalExecution,'not_performed');
+  const creative = await handleCampaign(client,viewer,'GET',['creative-context'],null,new URLSearchParams({campaignIds:id}));
+  assert.equal(creative.campaigns[0].state.revision,hosted.state.revision);
+  assert.equal(creative.assets.length,1);
+  assert.equal(creative.assets[0].versionId,'fixture-asset_v1');
+  assert.equal(creative.assets[0].approved,true);
+  assert.equal(creative.assets[0].youCanManage,false);
+  assert.equal(creative.assets[0].version.editable_source.status,'missing');
+  assert.equal(creative.assets[0].processing,undefined);
+  assert.ok((await api(viewer,'GET',[id])).memo.includes(preparation.memo));
+  assert.equal(tools.get('campaign_creative_context').cfg.annotations.readOnlyHint,true);
+  await assert.rejects(handleCampaign(client,{...viewer,role:'none'},'GET',['creative-context'],null,new URLSearchParams({campaignIds:id})),/membership/);
+  assert.equal(hosted.displayName,compiled.manifest.campaignLabel);
+  assert.equal((await api(viewer,'GET',[id])).displayName,compiled.manifest.campaignLabel);
+  assert.equal((await api(viewer,'GET',[])).items.find(r=>r.state.id===id).displayName,compiled.manifest.campaignLabel);
   assert.equal(compiled.manifest.ads[0].media[0].libraryStatus,'approved');
   assert.equal((await api(viewer,'GET',[id,'preparation'])).manifest.manifestHash,compiled.manifest.manifestHash);
   const forbidden=await tools.get('campaign_hosting_save').fn({campaignId:id,expectedRevision:9,requestKey:'mcp-host-denied',preparation});assert.equal(forbidden.isError,true);
@@ -183,6 +203,16 @@ test('real Postgres + API: shared edits, exact assets, CAS, replay, imports and 
   const afterCompile=await api(viewer,'GET',[id]);
   assert.deepEqual(afterCompile.state,hosted.state,'read-only compilation must not change the saved campaign');
   const discovered=await api(viewer,'GET',['hosting-assets']);assert.equal(discovered.items[0].versionId,'fixture-asset_v1');
+  // Another chat saves v2 without approval. The campaign still selects and approves only the exact v1.
+  await db.exec(`insert into versions(id,asset_id,version,file_path,width,height,render,created_by)
+    values('fixture-asset_v2','fixture-asset',2,'fixture-v2.png',1080,1080,'{"state":"ready"}','${CREATOR}');`);
+  const pinned=await api(viewer,'GET',[id,'preparation']);
+  assert.equal(pinned.manifest.ads[0].media[0].versionId,'fixture-asset_v1');
+  assert.equal(pinned.manifest.ads[0].media[0].libraryStatus,'approved');
+  const missingSource=await handleCampaign(client,viewer,'GET',['creative-context'],null,new URLSearchParams({campaignIds:id}));
+  assert.equal(missingSource.assets[0].versionId,'fixture-asset_v1');
+  assert.equal(missingSource.assets[0].version.editable_source.status,'missing');
+  assert.equal(missingSource.assets[0].approved,true);
   await db.exec("update reviews set status='changes' where version_id='fixture-asset_v1'");
   const revoked=await api(viewer,'GET',[id,'preparation']);assert.notEqual(revoked.manifest.manifestHash,compiled.manifest.manifestHash);
   assert.ok(revoked.manifest.issues.some(i=>i.id.endsWith('.approval')));

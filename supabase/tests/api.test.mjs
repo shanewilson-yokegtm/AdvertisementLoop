@@ -2,17 +2,12 @@
 // processing from Claude, and refusals for someone else's ad. Usage: node supabase/tests/api.test.mjs
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
-import ts from 'typescript';
+import { createHash } from 'node:crypto';
 import { pgClient } from './pgshim.mjs';
+import { load } from '../../tests/campaigns/load.mjs';
 
-const here = import.meta.dirname; const root = path.resolve(here, '../..');
-const require = createRequire(import.meta.url);
-function load(file) {
-  const code = ts.transpileModule(readFileSync(path.join(root, file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const m = { exports: {} }; new Function('require', 'module', 'exports', code)(id => id === './slack' ? load('src/lib/server/slack.ts') : require(id), m, m.exports); return m.exports;
-}
+const here = import.meta.dirname;
 const { authenticate, handle, ApiError } = load('src/lib/server/api.ts');
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = '') => { cond ? pass++ : fail++; console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${extra ? ` (${extra})` : ''}`); };
@@ -62,21 +57,101 @@ const [png, svg] = r.data.uploads.map(u => u.path);
 ok('real file types only (no renaming WebM to MP4)', (await call('teng', 'POST', `assets/${A}/uploads`, { files: [{ name: 'x.mp4', content_type: 'video/x-made-up' }] })).status === 400);
 r = await call('teng', 'POST', `assets/${A}/versions`, { file_path: png, content_type: 'image/png', idempotency_key: 'save-1' });
 ok('a version cannot be saved before its bytes are uploaded', r.status === 400 && r.code === 'missing_file');
-sdb.objects.set(png, { size: 48213, mimetype: 'image/png' }); sdb.objects.set(svg, { size: 2100, mimetype: 'image/svg+xml' });
+const pngBytes=readFileSync(new URL('../../tests/campaigns/media-fixtures/feed45.png',import.meta.url));
+sdb.objects.set(png, { size: pngBytes.length, mimetype: 'image/png',bytes:pngBytes }); sdb.objects.set(svg, { size: 2100, mimetype: 'image/svg+xml' });
+r = await call('teng', 'POST', `assets/${A}/versions`, { file_path: png, editable_path: `${A}/missing.zip` });
+ok('missing editable source cannot be recorded as a saved project', r.status === 400 && r.code === 'missing_source');
+r = await call('teng', 'POST', `assets/${A}/versions`, { file_path: png, source: { editable_path: 'another-asset/source.zip' } });
+ok('nested editable paths cannot bypass asset folder validation', r.status === 400 && r.code === 'invalid');
+r = await call('teng', 'POST', `assets/${A}/versions`, { file_path: png, source: { editable_path: png } });
+ok('a rendered image cannot masquerade as editable source', r.status === 400 && r.code === 'invalid_source_type');
 r = await call('teng', 'POST', `assets/${A}/versions`, { file_path: png, content_type: 'video/mp4', idempotency_key: 'save-1' });
 ok('claimed type must match the stored file', r.status === 400 && r.code === 'type_mismatch');
+r = await call('teng', 'POST', `assets/${A}/versions`, { file_path: png, content_type: 'image/png' });
+ok('new finished Claude saves require an editable project', r.status === 400 && r.code === 'missing_source');
 r = await call('teng', 'POST', `assets/${A}/versions`, { file_path: png, content_type: 'image/png', editable_path: svg, width: 1080, height: 1350, copy: { headline: 'Your follow-up strategy is remembering.' }, source: { tool: 'Claude', concept: 'memory' }, idempotency_key: 'save-1' });
 ok('owner saves v1 with media, editable source and copy', r.status === 200 && r.data.id === `${A}_v1`, JSON.stringify(r));
 const r2 = await call('teng', 'POST', `assets/${A}/versions`, { file_path: png, content_type: 'image/png', idempotency_key: 'save-1' });
 ok('retrying the same save returns the same version', r2.data.id === `${A}_v1` && r2.data.duplicate === true && (await db.query(`select count(*)::int n from versions where asset_id='${A}'`)).rows[0].n === 1);
-ok('stored size comes from storage, not the client', (await db.query(`select size_bytes from versions where id='${A}_v1'`)).rows[0].size_bytes == 48213);
-r = await call('teng', 'POST', `assets/${A}/versions`, { render_state: 'pending', render_note: 'Higgsfield render pending: no credits', idempotency_key: 'video-1' });
+ok('stored size comes from actual media, not the client', (await db.query(`select size_bytes from versions where id='${A}_v1'`)).rows[0].size_bytes == pngBytes.length);
+const serverFacts=(await db.query('select sha256,width,height from versions where id=$1',[`${A}_v1`])).rows[0];
+ok('server derives checksum and dimensions when the connector omits its checksum',serverFacts.sha256===createHash('sha256').update(pngBytes).digest('hex') && serverFacts.width===1080 && serverFacts.height===1350);
+for(const claims of [{sha256:'0'.repeat(64)},{width:1920},{size_bytes:pngBytes.length+5770}]) {
+  const bad=await call('teng','POST',`assets/${A}/versions`,{file_path:png,content_type:'image/png',editable_path:svg,idempotency_key:'bad-claims-'+Object.keys(claims)[0],...claims});
+  ok('conflicting client '+Object.keys(claims)[0]+' cannot become saved metadata',bad.status===400 && bad.code==='media_metadata_mismatch');
+}
+
+// ---------- concept preview -> human approval -> grouped production ----------
+const foldersBefore=(await db.query('select count(*)::int n from creative_packages')).rows[0].n;
+r=await call('teng','POST','creative-packages',{name:'No orphan folder',kind:'static',versionId:'missing_version'});
+ok('failed preview submission leaves no empty concept folder',r.status===404 && (await db.query('select count(*)::int n from creative_packages')).rows[0].n===foldersBefore);
+r=await call('henry','POST','creative-packages',{name:'Someone else’s preview',kind:'static',versionId:`${A}_v1`});
+ok('a teammate cannot submit another owner’s preview',r.status===403 && (await db.query('select count(*)::int n from creative_packages')).rows[0].n===foldersBefore);
+r=await call('teng','POST','creative-packages',{name:'Polished concept',kind:'static',versionId:`${A}_v1`});
+const conceptFolder=r.data?.id;
+ok('concept submission binds its exact polished preview atomically',r.status===200 && r.data.concept_version_id===`${A}_v1` && r.data.state==='concept');
+r=await call('teng','POST','creative-packages',{name:'Polished concept',kind:'static',versionId:`${A}_v1`});
+ok('retrying the exact concept submission reuses its folder',r.status===200 && r.data.id===conceptFolder && (await db.query('select count(*)::int n from creative_packages')).rows[0].n===foldersBefore+1);
+r=await call('teng','GET',`creative-packages/${conceptFolder}`);
+ok('folder API returns preview and exact asset membership',r.status===200 && r.data.folder.concept_version_id===`${A}_v1` && r.data.members.some(x=>x.asset_id===A));
+const assetsBefore=(await db.query('select count(*)::int n from assets')).rows[0].n;
+r=await call('teng','POST','assets',{concept_name:'Too early',kind:'static',format:'square',folderId:conceptFolder});
+ok('production create is blocked before concept approval without an orphan asset',r.status===400 && /Approve the concept/.test(r.message) && (await db.query('select count(*)::int n from assets')).rows[0].n===assetsBefore);
+r=await call('henry','POST',`creative-packages/${conceptFolder}/approve-concept`,{});
+ok('a creator cannot approve a concept',r.status===403);
+r=await call('shane','POST',`creative-packages/${conceptFolder}/approve-concept`,{});
+ok('human approver unlocks production for the exact preview',r.status===200 && r.data.conceptVersionId===`${A}_v1` && r.data.state==='production');
+r=await call('teng','POST','assets',{concept_name:'Missing square',kind:'static',format:'square',folderId:conceptFolder});
+const productionAsset=r.data?.id;
+ok('approved concept creates a linked production asset',r.status===200 && (await db.query('select asset_id from creative_package_assets where package_id=$1 and asset_id=$2',[conceptFolder,productionAsset])).rows.length===1);
+r=await call('teng','POST',`creative-packages/${conceptFolder}/set-concept`,{versionId:`${A}_v1`});
+ok('approved preview identity is immutable',r.status===400 && /immutable/.test(r.message));
+
+// The asset approval popup uses one atomic operation, including an existing exact folder.
+r=await call('henry','POST','creative-packages/from-approved-asset',{assetId:A,versionId:`${A}_v1`});
+ok('the approval-to-folder operation requires an approver',r.status===403);
+r=await call('shane','POST','creative-packages/from-approved-asset',{assetId:A});
+ok('folder creation requires the explicit selected version',r.status===400 && r.code==='invalid');
+r=await call('shane','POST','creative-packages/from-approved-asset',{assetId:A,versionId:`${A}_v1`});
+ok('asset approval reuses the exact folder and preserves its owner',r.status===200 && r.data.folder.id===conceptFolder && r.data.folder.owner_id===TENG && r.data.folder.concept_version_id===`${A}_v1`);
+ok('qualifying source file fills its exact native rendition automatically',r.data.renditions.some(x=>x.format==='feed45'&&x.version_id===`${A}_v1`) && JSON.stringify(r.data.missingFormats)===JSON.stringify(['square','stories','reels']));
+ok('production response names the real manual continuation without inventing a queue',r.data.production.automatic===false && r.data.production.status==='awaiting_production' && !('jobId' in r.data.production) && r.data.link===`/#concept-${conceptFolder}`);
+const continuation=r.data.production;
+const launch=new URL(continuation.launchUrl);
+ok('desktop continuation prefills the documented Cowork route',launch.protocol==='claude:' && launch.host==='cowork' && launch.pathname==='/new' && launch.searchParams.get('q')===continuation.handoff && continuation.handoff.length<=14000);
+ok('continuation preserves exact source identity and upload confirmation',continuation.handoff.includes(conceptFolder) && continuation.handoff.includes(`${A}_v1`) && continuation.handoff.includes('Ready to upload to the ad library?') && /Wait for the person’s yes before any Library record/.test(continuation.handoff) && !/https:\/\/signed\./.test(continuation.handoff));
+ok('continuation puts the exact ad name first and asks Claude to retain it in the chat title',continuation.handoff.startsWith('Polished concept — campaign assets\n') && continuation.handoff.includes('retain the exact ad name in its title') && !new URL(continuation.launchUrl).searchParams.has('title'));
+const fromAssetCount=(await db.query('select count(*)::int n from creative_packages')).rows[0].n;
+r=await call('shane','POST','creative-packages/from-approved-asset',{assetId:A,versionId:`${A}_v1`});
+ok('a repeated popup confirmation does not duplicate folders',r.status===200 && r.data.folder.id===conceptFolder && (await db.query('select count(*)::int n from creative_packages')).rows[0].n===fromAssetCount);
+
+r = await call('teng', 'POST', `assets/${A}/versions`, { render_state: 'pending', render_note: 'Higgsfield render pending: no credits', source: { engine: 'creative/test/engine.js', commit: 'abc123' }, idempotency_key: 'video-1' });
 ok('a pending render is saved and labelled, not passed off as finished', r.status === 200 && (await db.query(`select render->>'state' s, file_path from versions where id='${A}_v2'`)).rows[0].s === 'pending');
+r=await call('teng','POST','creative-packages',{name:'Unfinished preview',kind:'static',versionId:`${A}_v2`});
+ok('unfinished previews cannot create concept folders',r.status===400 && /finished concept preview/.test(r.message) && (await db.query('select count(*)::int n from creative_packages')).rows[0].n===foldersBefore+1);
 
 // ---------- fresh Claude conversation can retrieve everything ----------
 r = await call('teng', 'GET', `assets/${A}`);
 const v1 = r.data.versions.find(v => v.version === 1);
 ok('a fresh conversation retrieves media, editable source, copy and links', v1.file_url && v1.editable_url && v1.copy.headline && v1.link === `${APP}/a/${A}?v=${A}_v1` && r.data.you_can_manage === true);
+ok('fresh chat knows it can download source before claiming a manual revision', v1.editable_source.status === 'available' && v1.revision_route === 'claude');
+ok('a version without a project explicitly reports missing source', r.data.versions.find(v => v.version === 2).editable_source.status === 'missing');
+const repoVersion = (await call('teng', 'GET', `assets/${A}`)).data.versions.find(v => v.version === 2);
+ok('repo path and commit route to worker without claiming downloadable source', repoVersion.revision_route === 'worker' && repoVersion.editable_source.status === 'missing' && repoVersion.editable_url === null);
+const beforeRecovery = (await db.query('select * from versions where id=$1', [`${A}_v2`])).rows[0];
+const recovery = { version_id: `${A}_v2`, editable_path: svg, note: 'Verified original project against the saved commit and preview', attached_by: HENRY };
+ok('teammate cannot attach source to someone else’s version', (await call('henry', 'POST', `assets/${A}/sources`, recovery)).status === 403);
+ok('source recovery cannot target a version on another asset', (await call('teng', 'POST', `assets/${A}/sources`, { ...recovery, version_id: 'elsewhere_v1' })).status === 404);
+r = await call('teng', 'POST', `assets/${A}/sources`, { ...recovery, editable_path: `${A}/absent.zip` });
+ok('source recovery validates actual stored source bytes', r.code === 'missing_source');
+r = await call('teng', 'POST', `assets/${A}/sources`, recovery);
+ok('source recovery records the actual caller and exact version', r.status === 200 && r.data.attached_by === TENG && r.data.version_id === `${A}_v2`);
+ok('same source recovery retries without duplication', (await call('teng', 'POST', `assets/${A}/sources`, recovery)).data.duplicate === true);
+ok('conflicting source recovery cannot overwrite an attachment', (await call('shane', 'POST', `assets/${A}/sources`, { ...recovery, editable_path: `${A}/different.zip` })).status === 409);
+const recoveredVersion = (await call('henry', 'GET', `assets/${A}`)).data.versions.find(v => v.version === 2);
+ok('a fresh teammate reads recovered source with attribution', recoveredVersion.editable_url && recoveredVersion.source_attachment.attached_by === TENG && recoveredVersion.editable_source.status === 'available');
+ok('recovering source preserves immutable creative and version counter', JSON.stringify((await db.query('select * from versions where id=$1', [`${A}_v2`])).rows[0]) === JSON.stringify(beforeRecovery) && (await db.query('select latest_version from assets where id=$1', [A])).rows[0].latest_version === 2);
+try { await db.query('delete from version_sources where version_id=$1', [`${A}_v2`]); ok('source recovery history is immutable even for server', false); } catch { ok('source recovery history is immutable even for server', true); }
 
 // ---------- another member ----------
 r = await call('henry', 'GET', `assets/${A}`);
@@ -110,9 +185,9 @@ ok('Shane takes over the same review without changing the owner', taken.id === p
 ok('Teng’s stale write after the takeover is refused', (await call('teng', 'POST', `processing/${p.id}/proposal`, { rev: p.rev, proposal: {} })).status === 409);
 p = (await call('shane', 'POST', `processing/${p.id}/approve`, { rev: taken.rev, decisions: [{ comment_id: ids[0].id, decision: 'apply' }, { comment_id: ids[1].id, decision: 'defer' }], instructions: 'Apply the shorter headline' })).data;
 ok('explicit approval in Claude records the selection, no worker job', p.status === 'approved' && (await db.query(`select count(*)::int n from revision_jobs`)).rows[0].n === 0);
-r = await call('shane', 'POST', `assets/${A}/versions`, { parent_version_id: `${A}_v1`, file_path: png, content_type: 'image/png', processing_id: p.id, idempotency_key: 'rev-1' });
+r = await call('shane', 'POST', `assets/${A}/versions`, { parent_version_id: `${A}_v1`, file_path: png, editable_path: svg, content_type: 'image/png', processing_id: p.id, idempotency_key: 'rev-1' });
 ok('a result built on a stale parent is refused', r.status === 409, JSON.stringify(r));
-r = await call('shane', 'POST', `assets/${A}/versions`, { parent_version_id: `${A}_v2`, file_path: png, content_type: 'image/png', processing_id: p.id, revision_note: 'Shorter headline', idempotency_key: 'rev-1' });
+r = await call('shane', 'POST', `assets/${A}/versions`, { parent_version_id: `${A}_v2`, file_path: png, editable_path: svg, content_type: 'image/png', processing_id: p.id, revision_note: 'Shorter headline', idempotency_key: 'rev-1' });
 ok('admin saves the revision on the latest version', r.status === 200 && r.data.id === `${A}_v3`, JSON.stringify(r));
 ok('the review was of v2 (latest when it started)', p.reviewed_version_id === `${A}_v2`);
 const done = await call('shane', 'POST', `processing/${p.id}/complete`, { rev: p.rev, result_version_id: `${A}_v3` });
@@ -125,6 +200,9 @@ ok('a completed review cannot be completed again', (await call('shane', 'POST', 
 // ---------- revert ----------
 r = await call('teng', 'POST', `assets/${A}/revert`, { from_version_id: `${A}_v1`, expected_latest_version_id: `${A}_v3` });
 ok('owner reverts to v1 as a new v4, history kept', r.status === 200 && r.data.id === `${A}_v4` && r.data.source.reverted_from === `${A}_v1` && !r.data.source.idempotency_key && (await db.query(`select count(*)::int n from versions where asset_id='${A}'`)).rows[0].n === 4);
+r = await call('teng', 'POST', `assets/${A}/revert`, { from_version_id: `${A}_v2`, expected_latest_version_id: `${A}_v4` });
+const revertedSource = (await call('teng', 'GET', `assets/${A}`)).data.versions.find(v => v.id === r.data.id);
+ok('reverting a recovered version retains source access and original recovery attribution', revertedSource.editable_url && revertedSource.source_attachment.version_id === `${A}_v2` && revertedSource.source_attachment.attached_by === TENG);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

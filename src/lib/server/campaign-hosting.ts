@@ -36,7 +36,7 @@ export async function hostingPacket(db: SupabaseClient, state: CampaignState) {
   if (ids.length) {
     const [assets,versions,reviews] = await Promise.all([
       db.from('assets').select('id,kind,archived').in('id',[...new Set(refs.map(r=>r.assetId))]),
-      db.from('versions').select('id,asset_id,file_path,width,height,render,qa,content_type').in('id',ids),
+      db.from('versions').select('id,asset_id,file_path,width,height,render,qa,content_type,sha256').in('id',ids),
       db.from('reviews').select('version_id,status').in('version_id',ids),
     ]);
     for (const r of [assets,versions,reviews]) if (r.error) throw dbError(r.error);
@@ -45,7 +45,7 @@ export async function hostingPacket(db: SupabaseClient, state: CampaignState) {
       if (!a) return [];
       return [{assetId:a.id,versionId:v.id,archived:!!a.archived,kind:a.kind,fileReady:!!v.file_path && v.render?.state === 'ready',
         width:v.width,height:v.height,approved:reviews.data?.some((r:any)=>r.version_id === v.id && r.status === 'approved') ?? false,
-        qaFailed:!!v.qa?.some((q:any)=>q.status === 'fail'),contentType:v.content_type ?? null}];
+        qaFailed:!!v.qa?.some((q:any)=>q.status === 'fail'),contentType:v.content_type ?? null,sha256:v.sha256 ?? null}];
     });
   }
   return {...compileHosting(state,state.preparation,facts),libraryCheckedAt:new Date().toISOString()};

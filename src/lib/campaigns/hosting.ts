@@ -1,14 +1,21 @@
 import { createHash } from 'node:crypto';
 import { HOSTING_VERSION, hostingBriefSchema, type HostingBrief } from './hosting-contracts';
+import { CREATIVE_FORMATS, renditionDimensionsValid } from '../creative-requirements';
 
 const canonical = (v: any): string => Array.isArray(v) ? '[' + v.map(canonical).join(',') + ']'
   : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}' : JSON.stringify(v);
 export const hostingHash = (v: unknown) => createHash('sha256').update(canonical(v)).digest('hex');
 const token = (v: unknown) => hostingHash(v).slice(0, 24);
 export type LibraryFact = { assetId: string; versionId: string; archived: boolean; kind: string; fileReady: boolean;
-  width: number; height: number; approved: boolean; qaFailed: boolean; contentType: string | null };
+  width: number; height: number; approved: boolean; qaFailed: boolean; contentType: string | null; sha256?: string | null };
 type Issue = { id: string; message: string; owner: 'campaign_owner' | 'creative_owner' | 'publisher'; stage: 'preparation' | 'launch' };
-const formats = { square: [1080,1080], feed45: [1080,1350], vertical: [1080,1920], landscape: [1200,628] } as const;
+const formats = CREATIVE_FORMATS;
+function entryDestination(b: HostingBrief, a: HostingBrief['ads'][number]) {
+  const arm = b.experiment?.arms.find(arm => arm.key === a.armKey);
+  if (b.experiment?.allocation === 'native_experiment') return arm?.destination || null;
+  if (b.experiment?.kind === 'creative_comparison' && b.experiment.allocation === 'platform_optimized') return arm?.destination || b.destination;
+  return b.destination;
+}
 export const hostingConventions = {
   version: HOSTING_VERSION, identity: 'Analysis keys are explicit, saved once and independent of titles, order and platform names.',
   campaign: 'YOKE__<channel>__<product>__<campaign-key>__<record-token>',
@@ -19,9 +26,17 @@ export const hostingConventions = {
   scope: 'Preparation only. No external upload, attachment, approval, activation or delivery is claimed.',
 } as const;
 
+/** The same computed name is used by the shared UI, API and preparation exports. */
+export function hostingCampaignLabel(campaignId: string, b: HostingBrief) {
+  return `YOKE__${b.channel || 'unresolved'}__${b.productKey}__${b.campaignKey || 'unresolved'}__${token(campaignId).slice(0,10)}`;
+}
+
 /** Validate immutable joins and retain excluded identities; never rename an existing campaign on the platform. */
 export function assertHostingContinuity(before: HostingBrief | null | undefined, after: HostingBrief) {
   if (!before) return;
+  if (before.measurement && (hostingHash(before.measurement) !== hostingHash(after.measurement ?? null)
+    || before.primaryOutcome !== after.primaryOutcome))
+    throw new Error('Measurement is locked. Use revise_measurement with the explicit user revision and reason.');
   for (const k of ['initiativeKey','campaignKey','channel'] as const)
     if (before[k] !== null && before[k] !== after[k]) throw new Error(`${k} is fixed after its first deliberate selection. Create another campaign for a new identity.`);
   for (const old of before.ads) {
@@ -44,7 +59,7 @@ export function compileHosting(campaign: { id: string; title: string; revision: 
   for (const [field, prompt] of Object.entries({ hypothesis: 'What hypothesis should this test answer?', audienceKey: 'Choose an analysis key for the intended audience.',
     audienceDefinition: 'Who counts as the intended audience?', offer: 'What are we offering?', primaryOutcome: 'What outcome counts as success?',
     destination: 'Which destination should ads use?', budget: 'What budget and currency are authorized for this plan?' }))
-    if (!b[field as keyof HostingBrief]) need(field, prompt);
+    if (!b[field as keyof HostingBrief] && !(field === 'destination' && b.ads.some(a => a.disposition === 'included') && b.ads.filter(a => a.disposition === 'included').every(a => !!entryDestination(b,a)))) need(field, prompt);
   if (!b.countries.length) need('countries','Which countries should this target?');
   if (!b.timezone) need('timezone','Confirm the account timezone.','launch');
   if (!b.startsAt || !b.spendEndsAt) need('spending_window','Confirm start and spending end.','launch');
@@ -56,7 +71,7 @@ export function compileHosting(campaign: { id: string; title: string; revision: 
     if (b.experiment.allocation === 'platform_optimized') need('experiment_allocation','Ordinary platform delivery cannot establish randomized page allocation.');
     if (!b.experiment.assignmentEvidenceRef) need('experiment_assignment','Implement and verify the page assignment before launch.','launch');
   }
-  const campaignLabel = `YOKE__${b.channel || 'unresolved'}__${b.productKey}__${b.campaignKey || 'unresolved'}__${token(campaign.id).slice(0,10)}`;
+  const campaignLabel = hostingCampaignLabel(campaign.id, b);
   const included = b.ads.filter(a => a.disposition === 'included').sort((a,c) => a.key.localeCompare(c.key));
   if (!included.length) need('ads','Select at least one ad with exact Library versions.');
   const ads = included.map(a => {
@@ -69,7 +84,8 @@ export function compileHosting(campaign: { id: string; title: string; revision: 
       need(`${a.key}.arm`,'Assign this ad to an explicit experiment arm.');
     if (b.experiment?.kind === 'landing_page' && b.experiment.arms.some(arm=>!arm.destination))
       { if (!issues.some(i=>i.id==='arm_destinations')) need('arm_destinations','Supply a destination for every landing-page arm.'); }
-    const entry = b.experiment?.allocation === 'native_experiment' && arm ? arm.destination : b.destination;
+    const entry = entryDestination(b,a);
+    if (!entry) need(`${a.key}.destination`,`Resolve the destination for ${a.key}.`);
     const adKey = `yd_${token({campaign:campaign.id,ad:a.key,contentHash,armKey:a.armKey ?? null,audience:b.audienceKey,
       countries:[...b.countries].sort(),destination:entry,experiment:b.experiment})}`;
     const label = `${campaignLabel}__${a.conceptKey}__${a.variantKey}__${adKey.slice(-8)}`;
@@ -84,10 +100,10 @@ export function compileHosting(campaign: { id: string; title: string; revision: 
       if (f && (!extension || (a.kind === 'static' ? !f.contentType?.startsWith('image/') : !f.contentType?.startsWith('video/'))))
         need(`${a.key}.${r.format}.encoding`,`Verify the actual media encoding for ${a.key} / ${r.format}.`,'preparation','creative_owner');
       // Permit real exports at equivalent ratios, including the slightly rounded 1.91:1 landscape preset.
-      if (f && (!f.width || !f.height || Math.abs(f.width/f.height - w/h) > 0.01))
-        need(`${a.key}.${r.format}.dimensions`,`${a.key} / ${r.format} has incompatible dimensions; provide a composed rendition.`,'preparation','creative_owner');
+      if (f && !renditionDimensionsValid(r.format, f.width, f.height))
+        need(`${a.key}.${r.format}.dimensions`,`${a.key} / ${r.format} requires a native ${w}×${h} or larger rendition at the same ratio; cropping and upscaling do not satisfy this gate.`,'preparation','creative_owner');
       if (f && !f.approved) need(`${a.key}.${r.format}.approval`,`${a.key} / ${r.format} needs creative approval.`,'launch','creative_owner');
-      return { ...r, width: f?.width ?? null, height: f?.height ?? null,
+      return { ...r, width: f?.width ?? null, height: f?.height ?? null, sha256: f?.sha256 ?? null,
         filename: `YOKE__${b.productKey}__${a.conceptKey}__${a.variantKey}__${a.kind}__${r.format}__${token(r.versionId).slice(0,10)}.${extension || 'unverified'}`,
         contentType: f?.contentType ?? null,
         libraryStatus: !f ? 'missing' : f.archived ? 'archived' : !f.fileReady ? 'pending' : f.approved ? 'approved' : 'needs_review',
@@ -118,6 +134,7 @@ export function compileHosting(campaign: { id: string; title: string; revision: 
     schedule:{timezone:b.timezone,startsAt:b.startsAt,spendEndsAt:b.spendEndsAt,analyzeAfter:b.analyzeAfter},
     memo:b.memo,audienceDefinition:b.audienceDefinition,
     experiment:b.experiment,countries:b.countries,hypothesis:b.hypothesis,offer:b.offer,primaryOutcome:b.primaryOutcome,
+    ...(b.measurement ? {measurement:b.measurement} : {}),
     status:issues.some(i => i.stage === 'preparation') ? 'needs_input' : 'ready_for_review',
     externalExecution:'not_performed',launchReady:false,
     issues,ads,excludedAdKeys:b.ads.filter(a => a.disposition === 'excluded').map(a => a.key).sort(),

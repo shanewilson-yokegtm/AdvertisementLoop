@@ -6,36 +6,50 @@ import { PLAYBOOK_VERSION, commandSchema, type CampaignState } from '../campaign
 import { applyCommand, CampaignError, requireRole } from '../campaigns/workflow';
 import { auditPlan, report, closeout, type StoredBatch } from '../campaigns/reporting';
 import { playbook, capabilities, digest, deploymentPlan, memoMarkdown, planFingerprint } from '../campaigns/playbook';
-import { hostingConventions } from '../campaigns/hosting';
+import { hostingConventions, hostingCampaignLabel } from '../campaigns/hosting';
 import { emptyHostingBrief } from '../campaigns/hosting-contracts';
 import { hostingPacket, hostingAssetSearch } from './campaign-hosting';
+import { campaignCreativeContext } from './campaign-creative-context';
+import { assertPausedBuilds } from './campaign-activation';
+import { handlePublication, type PublicationDependencies } from './campaign-publication';
 
 const idSchema = z.string().regex(/^yc_[a-f0-9]{24}$/);
 const envelope = z.object({ expectedRevision: z.number().int().nonnegative(), requestKey: z.string().min(8).max(120), command: commandSchema }).strict();
 const unwrap = <T>(r: { data: T; error: any }): T => { if (r.error) throw dbError(r.error); return r.data; };
-const enrich = (s: CampaignState) => ({ state: s, fingerprint: planFingerprint(s), memo: s.brief ? memoMarkdown(s.brief) : null, deploymentPlan: deploymentPlan(s), capabilities: capabilities(),
+const displayName = (s: CampaignState) => s.preparation ? hostingCampaignLabel(s.id, s.preparation) : s.title;
+const enrich = (s: CampaignState) => ({ state: s, displayName: displayName(s), fingerprint: planFingerprint(s), memo: s.preparation ? `# ${displayName(s)}\n\n${s.preparation.memo}` : s.brief ? memoMarkdown(s.brief) : null, deploymentPlan: deploymentPlan(s), capabilities: capabilities(),
   hostingPreparation: { saved: !!s.preparation, reviewPacket: s.preparation ? {
     tool: 'campaign_prepare', method: 'GET', path: `/api/v1/campaigns/${s.id}/preparation`, revision: s.revision,
     readOnly: true, mutatesCampaign: false, computedOnDemand: true,
   } : null, note: 'Hosting review packets are computed on demand. An empty legacy memo or deploymentPlan does not mean the saved hosting preparation or its current review packet is missing.' } });
-export async function handleCampaign(db: SupabaseClient, actor: Actor, method: string, path: string[], body: unknown, query: URLSearchParams) {
-  try { return await route(db, actor, method, path, body, query); }
+export async function handleCampaign(db: SupabaseClient, actor: Actor, method: string, path: string[], body: unknown, query: URLSearchParams, publicationDeps?:PublicationDependencies) {
+  try { return await route(db, actor, method, path, body, query,publicationDeps); }
   catch (e) {
     if (e instanceof CampaignError) throw new ApiError(e.status, e.code, e.message);
     if (e instanceof z.ZodError) throw new ApiError(400, 'invalid', e.issues.map(i => `${i.path.join('.')}: ${i.message}`).join('; '));
     throw e;
   }
 }
-async function route(db: SupabaseClient, actor: Actor, method: string, path: string[], body: unknown, query: URLSearchParams): Promise<unknown> {
+async function route(db: SupabaseClient, actor: Actor, method: string, path: string[], body: unknown, query: URLSearchParams, publicationDeps?:PublicationDependencies): Promise<unknown> {
   if (!['viewer','creator','approver','admin'].includes(actor.role)) throw new ApiError(403, 'forbidden', 'Yoke membership required');
   const [id, action] = path;
+  if (id === 'creative-context' && method === 'GET') {
+    const campaignIds = z.array(idSchema).max(5).parse((query.get('campaignIds') || '').split(',').filter(Boolean));
+    let raw: unknown = [];
+    try { raw = JSON.parse(query.get('selections') || '[]'); } catch { throw new ApiError(400,'invalid','Selections must be a JSON array of exact asset/version references.'); }
+    const selections = z.array(z.object({assetId:z.string().min(3).max(120),versionId:z.string().min(3).max(120)}).strict()).max(200).parse(raw);
+    return campaignCreativeContext(db,actor,[...new Set(campaignIds)],selections);
+  }
   if (id === 'hosting-assets' && method === 'GET') {
     const q=z.string().max(100).parse(query.get('q') || '');
     const format=z.enum(['square','feed45','vertical','landscape']).nullable().parse(query.get('format'));
     return hostingAssetSearch(db,q,format,query.get('approvedOnly') !== 'false');
   }
   if (id === 'hosting-guide' && method === 'GET') return { conventions: hostingConventions, template: emptyHostingBrief(),
-    capabilities: { compile: true, save: true, externalExecution: false }, instructions: 'Save with save_preparation; compile with GET <campaign>/preparation. This does not create or activate platform campaigns.' };
+    capabilities: { compile: true, save: true, externalExecution: false },
+    publication: { tool:'campaign_publication_plan',path:'<campaign>/publication',mode:'publish_paused',activationSupported:false,
+      instructions:'Native publication consumes this same preparation. Save the agreed structured measurement and reviewed publication profile, inspect the exact plan and connection blockers, then authorize only on an explicit delivery-OFF publication instruction.' },
+    instructions: 'Save with save_preparation; compile with GET <campaign>/preparation. This does not create or activate platform campaigns.' };
   if (id === 'playbook' && method === 'GET') return { playbook, capabilities: capabilities() };
   if (id === 'due' && method === 'GET') {
     const rows = unwrap(await db.from('campaign_records').select('state').order('updated_at', { ascending: true }).limit(501)) || [];
@@ -44,7 +58,7 @@ async function route(db: SupabaseClient, actor: Actor, method: string, path: str
   }
   if (!id && method === 'GET') {
     const rows = unwrap(await db.from('campaign_records').select('id,owner_id,revision,state,updated_at').order('updated_at', { ascending: false }).limit(101)) || [];
-    return { items: rows.slice(0,100), hasMore: rows.length > 100 };
+    return { items: rows.slice(0,100).map((r: any) => ({...r, displayName: displayName(r.state)})), hasMore: rows.length > 100 };
   }
   if (!id && method === 'POST') {
     requireRole(actor, 'creator');
@@ -59,6 +73,7 @@ async function route(db: SupabaseClient, actor: Actor, method: string, path: str
   const record: any = unwrap(await db.from('campaign_records').select('state').eq('id', id).maybeSingle());
   if (!record) throw new ApiError(404, 'not_found', 'Campaign not found');
   const state = record.state as CampaignState;
+  if (action === 'publication') return handlePublication(db,actor,method,state,path.slice(2),body,publicationDeps);
   if (method === 'GET' && action === 'preparation') return hostingPacket(db,state);
   if (method === 'GET' && !action) return enrich(state);
   if (method === 'GET' && (action === 'events' || action === 'observations')) {
@@ -84,15 +99,16 @@ async function route(db: SupabaseClient, actor: Actor, method: string, path: str
       return { ...enrich(prior.result), repeated: true };
     }
     if (input.expectedRevision !== state.revision) throw new ApiError(409,'conflict','Campaign changed; reload before saving');
-    if (input.command.type === 'approve' || input.command.type === 'authorize_launch') {
+    if (input.command.type === 'approve' || input.command.type === 'authorize_launch' || input.command.type === 'authorize_activation') {
       await assertAssetsReady(db, state);
     }
+    if (input.command.type === 'authorize_activation') await assertPausedBuilds(db, state);
     const next = applyCommand(state, input.command, actor);
     const cmd = input.command;
     const result: any = unwrap(await db.rpc('campaign_commit', {
       p_campaign: id, p_expected: input.expectedRevision, p_actor: actor.user_id, p_kind: cmd.type,
       p_key: input.requestKey, p_hash: hash, p_state: next,
-      p_note: cmd.type === 'close' ? cmd.note : null,
+      p_note: cmd.type === 'close' ? cmd.note : cmd.type === 'revise_measurement' ? cmd.reason : null,
       p_observation: cmd.type === 'observe' ? cmd.observation : null,
       p_audit: cmd.type === 'observe' ? auditPlan(state, cmd.observation) : null,
       p_metrics: cmd.type === 'import_metrics' ? cmd.batch : null,

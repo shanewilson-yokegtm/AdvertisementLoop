@@ -46,7 +46,7 @@ export default function Campaign({ params }: { params: Promise<{ id: string }> }
   }
   return <><Link href="/campaigns">← Campaigns</Link>
     {error ? <p role="alert">{error} {pending.current ? <button className="btn small" disabled={busy} onClick={() => command((pending.current!.body as {command: Record<string,unknown>}).command)}>Retry previous command</button> : null} <button className="btn small" disabled={busy} onClick={() => load().then(() => setError(pending.current ? 'Latest campaign loaded. Retry the previous command to confirm its outcome before saving another edit.' : '')).catch(e => setError(e.message))}>Reload</button></p> : null}
-    {data ? <CampaignView key={data.state.id} state={data.state} memo={data.memo} fingerprint={data.fingerprint} canEdit={!!member && ['creator','approver','admin'].includes(member.role)} canApprove={member?.role === 'admin' || member?.role === 'approver'} pending={busy} onCommand={command} audit={audit} performance={performance} closeout={closeout}
-      groupBy={groupBy} onGroupBy={setGroupBy} from={from} to={to} onFrom={setFrom} onTo={setTo} /> : !error ? <p role="status">Loading campaign…</p> : null}
+    {data ? <CampaignView key={data.state.id} state={data.state} displayName={data.displayName} memo={data.memo} fingerprint={data.fingerprint} canEdit={!!member && ['creator','approver','admin'].includes(member.role)} canApprove={member?.role === 'admin' || member?.role === 'approver'} pending={busy} onCommand={command} audit={audit} performance={performance} closeout={closeout}
+      groupBy={groupBy} onGroupBy={setGroupBy} from={from} to={to} onFrom={setFrom} onTo={setTo} onRefresh={()=>load()}/> : !error ? <p role="status">Loading campaign…</p> : null}
   </>;
 }

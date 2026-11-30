@@ -274,3 +274,64 @@ tr:first-child th,tr:first-child td{border-top:0}
 .procnote.err{color:var(--err, #b42318)}
 .incl{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;min-height:32px;cursor:pointer}
 .incl input{width:18px;height:18px;margin:0}
+
+/* Concept submissions: one preview, with production files inside its folder. */
+.concept-library{margin-bottom:28px}
+.folder-heading{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:18px}
+.folder-heading .hint{margin:3px 0 0}
+.folder-create{padding:16px;margin-bottom:20px;display:flex;flex-wrap:wrap;gap:14px;align-items:end}
+.concept-grid{align-items:start}
+.concept-card{border:1px solid var(--hair);padding:12px;border-radius:var(--R);background:var(--surface);gap:12px}
+.concept-card .frame{aspect-ratio:4/5;border-radius:10px}
+.concept-card .thumb img,.concept-card .thumb video{object-fit:contain}
+.concept-card .row{gap:6px}
+.concept-card .row .btn{flex:1}
+.concept-card .meta h3{margin:0}
+.concept-empty{flex-direction:column;gap:12px;padding:20px;text-align:center;color:var(--muted)}
+.concept-empty p{max-width:24ch;margin:0}
+.folder-details{border-top:1px solid var(--hair);padding-top:10px;min-width:0}
+.folder-details>summary{cursor:pointer;font-weight:600;display:flex;align-items:center;gap:8px;list-style:none;padding:2px 0}
+.folder-details>summary::before{content:'›';font-size:20px;line-height:16px;color:var(--muted);transition:transform .15s}
+.folder-details[open]>summary::before{transform:rotate(90deg)}
+.folder-details>summary::-webkit-details-marker{display:none}
+.folder-details>summary .muted{margin-left:auto;font-size:12px;font-weight:450}
+.folder-details label{display:block;margin-top:10px;min-width:0}
+.folder-details select{width:100%;max-width:100%;min-width:0}
+.folder-renditions{display:flex;flex-direction:column;gap:16px;margin-top:14px}
+.folder-rendition{display:flex;flex-direction:column;align-items:start;gap:6px}
+.folder-rendition strong .muted{font-weight:450}
+.folder-rendition label{width:100%;margin-top:0}
+.folder-rendition .row{justify-content:space-between;width:100%}
+.folder-rendition .chip,.folder-file .chip{font-size:11px;line-height:16px}
+.folder-files{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.folder-file{display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap}
+.standalone-heading{margin-bottom:18px}
+.folder-create>label{flex:1 1 200px;min-width:0}
+.folder-create select,.folder-create input{width:100%;min-width:0}
+.concept-card .folder-details>.btn{white-space:normal;width:100%;margin-top:12px}
+.concept-card .hint{overflow-wrap:anywhere}
+
+/* Approval starts a campaign folder from the exact asset already in view. */
+.campaign-folder-modal{align-items:center;padding-block:24px}
+.campaign-folder-modal .box{width:min(560px,100%);max-height:calc(100dvh - 48px);overflow-y:auto}
+.campaign-folder-modal h2{font-size:21px;line-height:28px;max-width:36ch}
+.campaign-folder-modal p{margin:0}
+.folder-seed{display:flex;align-items:center;gap:16px;padding:12px;background:var(--subtle);border-radius:12px;min-width:0}
+.folder-seed-preview{width:88px;height:104px;flex:none;border-radius:8px;overflow:hidden;background:var(--surface);display:flex;align-items:center;justify-content:center}
+.folder-seed-preview img,.folder-seed-preview video{width:100%;height:100%;object-fit:contain}
+.folder-seed-preview .pendingbox{min-height:0!important;font-size:12px}
+.folder-seed>div:last-child{display:flex;flex-direction:column;gap:4px;min-width:0;overflow-wrap:anywhere}
+.folder-handoff{border-top:1px solid var(--hair);padding-top:12px}
+.folder-handoff summary{cursor:pointer;font-weight:600}
+.folder-handoff textarea{width:100%;margin-top:10px}
+.folder-success{font-weight:600}
+.folder-from-asset{align-self:start}
+.folder-production-summary{display:flex;flex-direction:column;gap:10px}
+.folder-production-summary .folder-progress{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.folder-production-summary .btn{white-space:normal}
+.folder-manage{border-top:1px solid var(--hair);padding-top:10px;margin-top:12px}
+.folder-manage summary{cursor:pointer;color:var(--muted);font-size:13px}
+@media(max-width:480px){.campaign-folder-modal .box{padding:20px}.campaign-folder-modal .row>.btn{flex:1;white-space:normal}}
+.folder-manage label{display:block;margin-top:10px;min-width:0}
+.folder-manage select{width:100%;min-width:0;margin-top:4px}
+.folder-production-summary>.btn{width:100%}

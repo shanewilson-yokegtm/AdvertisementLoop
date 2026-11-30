@@ -5,6 +5,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { shareVersion, slackApi } from './slack';
+import { handleCreativePackages } from './creative-packages';
+import { readStoredMedia, StoredMediaError } from './stored-media';
 
 export type Actor = { user_id: string; role: 'viewer' | 'creator' | 'approver' | 'admin'; email: string; display_name: string };
 export class ApiError extends Error { constructor(public status: number, public code: string, msg: string) { super(msg); } }
@@ -54,9 +56,65 @@ export async function requireManage(db: SupabaseClient, a: Actor, assetId: strin
 }
 const ok = <T>(x: { data: T; error: any }) => { if (x.error) throw dbError(x.error); return x.data; };
 
+/** A repository reference is provenance, not downloadable source in a teammate's Claude. */
+export function resumeContext(v: any, editableUrl: string | null) {
+  const route = v.spec?.type === 'higgsfield' ? 'higgsfield'
+    : typeof v.source?.engine === 'string' && v.source.engine.startsWith('creative/') ? 'worker' : 'claude';
+  return {
+    revision_route: route,
+    editable_source: {
+      status: editableUrl ? 'available' : v.source?.editable_path ? 'unavailable' : 'missing',
+      message: editableUrl ? 'Download editable_url now; call get_ad again when it expires. Verify the source includes its dependencies before claiming a manual revision.'
+        : route === 'worker' ? 'This version has a repo engine but no usable stored source download. Queue the worker; a path and commit do not grant this chat repository access.'
+        : route === 'higgsfield' ? 'Use the saved Higgsfield spec for a separately confirmed paid revision.'
+        : 'No usable editable source download. Ask the owner for the original project; do not claim a manual revision or rebuild from the preview.',
+    },
+  };
+}
+
+async function verifySource(db: SupabaseClient, assetId: string, path: string) {
+  if (!path.startsWith(assetId + '/') || path.split('/').some(p => p === '..' || p === '.')) throw new ApiError(400, 'invalid', 'Editable source must be in this asset’s folder.');
+  const folder = path.slice(0, path.lastIndexOf('/')); const name = path.slice(path.lastIndexOf('/') + 1);
+  const { data, error } = await db.storage.from('ad-assets').list(folder, { search: name, limit: 5 });
+  if (error) throw new ApiError(503, 'source_check_unavailable', 'Could not verify editable source. Retry the same save after storage recovers.');
+  const obj = (data || []).find(o => o.name === name) as any;
+  if (!obj || !Number(obj.metadata?.size)) throw new ApiError(400, 'missing_source', 'Editable source has not been uploaded or is empty. Upload the actual project before saving.');
+  if (!SOURCE_TYPES.has(obj.metadata?.mimetype)) throw new ApiError(400, 'invalid_source_type', 'Editable source must be SVG, HTML, JSON, text or a project ZIP. A rendered preview is not editable source.');
+}
+
+export async function withRecoveredSources(db: SupabaseClient, versions: any[]) {
+  if (!versions.length) return versions;
+  let related = versions;
+  const ids = new Set(versions.map(v => v.id));
+  if (versions.some(v => v.source?.reverted_from && !ids.has(v.source.reverted_from))) {
+    related = ok(await db.from('versions').select('*').in('asset_id', [...new Set(versions.map(v => v.asset_id))])) as any[];
+  }
+  const result = await db.from('version_sources').select('*').in('version_id', related.map(v => v.id));
+  // Deploying readers before the recovery migration must not break existing media/source downloads.
+  if (['42P01','PGRST205'].includes(result.error?.code || ''))
+    return versions.map(v => ({...v,source_recovery_unavailable:true}));
+  const attachments = ok(result) as any[];
+  const byId = new Map(related.map(v => [v.id, v]));
+  const byVersion = new Map(attachments.map(x => [x.version_id, x]));
+  const recovered = (v: any, seen = new Set<string>()): any => {
+    if (!v || seen.has(v.id)) return null;
+    seen.add(v.id);
+    if (byVersion.has(v.id)) return byVersion.get(v.id);
+    if (v.source?.editable_path) return null;
+    const original = byId.get(v.source?.reverted_from);
+    return original?.asset_id === v.asset_id ? recovered(original, seen) : null;
+  };
+  return versions.map(v => {
+    const attachment = recovered(v);
+    return { ...v, source_attachment: attachment,
+      source: attachment ? { ...v.source, editable_path: attachment.editable_path } : v.source };
+  });
+}
+
 /** Route a request. db must be a service-role client; every check below runs as `a`. */
 export async function handle(db: SupabaseClient, a: Actor, method: string, parts: string[], body: any, query: URLSearchParams, appUrl: string) {
   const [r0, r1, r2] = parts;
+  if (r0 === 'creative-packages') return handleCreativePackages(db, a, method, parts.slice(1), body);
   const link = (asset: string, version?: string) => `${appUrl}/a/${asset}${version ? `?v=${version}` : ''}`;
   if (!atLeast(a, 'viewer')) throw new ApiError(403, 'forbidden', 'Not a member');
 
@@ -122,7 +180,11 @@ export async function handle(db: SupabaseClient, a: Actor, method: string, parts
       if (!['square', 'feed45', 'vertical', 'landscape'].includes(format)) throw new ApiError(400, 'invalid', 'format must be square, feed45, vertical or landscape');
       const name = String(body?.concept_name || '').trim().slice(0, 200);
       if (!name) throw new ApiError(400, 'invalid', 'concept_name is required');
-      const row = ok(await db.from('assets').insert({ concept_name: name, kind, format, created_by: a.user_id, owner_id: a.user_id }).select('id, concept_name, kind, format, owner_id').single()) as any;
+      const folderId = body?.folderId;
+      if (folderId !== undefined && (typeof folderId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(folderId))) throw new ApiError(400, 'invalid', 'folderId must identify a concept folder');
+      const row = ok(folderId
+        ? await db.rpc('create_creative_package_asset', { p_id: folderId, p_name: name, p_kind: kind, p_format: format, p_actor: a.user_id })
+        : await db.from('assets').insert({ concept_name: name, kind, format, created_by: a.user_id, owner_id: a.user_id }).select('id, concept_name, kind, format, owner_id').single()) as any;
       return { ...row, link: link(row.id) };
     }
   }
@@ -132,7 +194,7 @@ export async function handle(db: SupabaseClient, a: Actor, method: string, parts
     if (method === 'GET' && !r2) {
       const asset = ok(await db.from('assets').select('*').eq('id', assetId).maybeSingle()) as any;
       if (!asset) throw new ApiError(404, 'not_found', `Asset ${assetId} not found`);
-      const versions = ok(await db.from('versions').select('*').eq('asset_id', assetId).order('version')) as any[];
+      const versions = await withRecoveredSources(db, ok(await db.from('versions').select('*').eq('asset_id', assetId).order('version')) as any[]);
       const comments = ok(await db.from('comments').select('id, version_id, author, legacy_author, body, at_sec, audio_path, status, decision, decided_by, decided_at, applied_in, resolution_note, created_at, source, source_link, edited_at, deleted_at, body_history').eq('asset_id', assetId).order('created_at')) as any[];
       const paths = versions.flatMap(v => [v.file_path, v.poster_path, v.source?.editable_path]).concat(comments.map(c => c.audio_path)).filter(Boolean);
       const signed: Record<string, string> = {};
@@ -144,7 +206,8 @@ export async function handle(db: SupabaseClient, a: Actor, method: string, parts
       const nameOf = (id?: string | null) => members.find(m => m.user_id === id)?.display_name || null;
       return {
         asset: { ...asset, owner_name: nameOf(asset.owner_id), link: link(assetId) }, you_can_manage: manage,
-        versions: versions.map(v => ({ ...v, link: link(assetId, v.id), file_url: signed[v.file_path] || null, poster_url: signed[v.poster_path] || null, editable_url: signed[v.source?.editable_path] || null })),
+        versions: versions.map(v => ({ ...v, link: link(assetId, v.id), file_url: signed[v.file_path] || null, poster_url: signed[v.poster_path] || null, editable_url: signed[v.source?.editable_path] || null,
+          ...resumeContext(v, signed[v.source?.editable_path] || null) })),
         comments: comments.map(c => ({ ...c, author_name: nameOf(c.author) || c.legacy_author, audio_url: signed[c.audio_path] || null })),
         processing, urls_expire_in_seconds: 3600,
       };
@@ -177,13 +240,37 @@ export async function handle(db: SupabaseClient, a: Actor, method: string, parts
       return { uploads: out, next: 'PUT each file to its upload_url, then POST /assets/{id}/versions with the paths.' };
     }
 
+    if (method === 'POST' && r2 === 'sources') {
+      await requireManage(db, a, assetId);
+      const versionId = String(body?.version_id || ''); const path = String(body?.editable_path || '');
+      const note = String(body?.note || '').trim().slice(0, 1000);
+      const version = ok(await db.from('versions').select('id, source').eq('asset_id', assetId).eq('id', versionId).maybeSingle()) as any;
+      if (!version) throw new ApiError(404, 'not_found', 'Version not found on this ad.');
+      if (!note) throw new ApiError(400, 'invalid', 'Describe how this project was verified as the exact source for this version.');
+      const existingResult = await db.from('version_sources').select('*').eq('version_id', versionId).maybeSingle();
+      if (['42P01','PGRST205'].includes(existingResult.error?.code || '')) throw new ApiError(503,'source_recovery_not_ready','Apply the source-recovery migration before attaching original projects. Existing media remains usable.');
+      const existing = ok(existingResult) as any;
+      if (existing?.editable_path === path) return { ...existing, duplicate: true, link: link(assetId, versionId) };
+      if (existing || version.source?.editable_path) throw new ApiError(409, 'conflict', 'This version already has editable source. Its source cannot be silently replaced.');
+      await verifySource(db, assetId, path);
+      const result = await db.from('version_sources').insert({ version_id: versionId, editable_path: path, note, attached_by: a.user_id }).select('*').single();
+      if (result.error?.code === '23505') {
+        const winner = ok(await db.from('version_sources').select('*').eq('version_id', versionId).single()) as any;
+        if (winner.editable_path === path) return { ...winner, duplicate: true, link: link(assetId, versionId) };
+        throw new ApiError(409, 'conflict', 'Someone attached source first. Read this version again.');
+      }
+      return { ...(ok(result) as any), link: link(assetId, versionId) };
+    }
+
     if (method === 'POST' && r2 === 'versions') {
       await requireManage(db, a, assetId);
       const b = body || {};
       const filePath = b.file_path ? String(b.file_path) : null;
+      // Accept the legacy nested field too, but validate it exactly like the top-level field.
+      const editablePath = b.editable_path || b.source?.editable_path ? String(b.editable_path || b.source.editable_path) : null;
       const pending = !filePath;
       if (pending && !['pending', 'rendering'].includes(String(b.render_state || ''))) throw new ApiError(400, 'invalid', 'file_path is required unless render_state is pending/rendering');
-      for (const p of [filePath, b.poster_path, b.editable_path].filter(Boolean)) if (!String(p).startsWith(assetId + '/')) throw new ApiError(400, 'invalid', `${p} is not in this asset's folder`);
+      for (const p of [filePath, b.poster_path, editablePath].filter(Boolean)) if (!String(p).startsWith(assetId + '/')) throw new ApiError(400, 'invalid', `${p} is not in this asset's folder`);
       // The bytes must really be in storage, with the size and type the client claims.
       let size: number | null = null; let ct: string | null = null;
       if (filePath) {
@@ -199,12 +286,24 @@ export async function handle(db: SupabaseClient, a: Actor, method: string, parts
         const { data: ex } = await db.from('versions').select('id, version').eq('asset_id', assetId).eq('source->>idempotency_key', key).maybeSingle();
         if (ex) return { ...ex, link: link(assetId, ex.id), duplicate: true };
       }
+      if (!pending && !editablePath) throw new ApiError(400, 'missing_source', 'A finished Claude version needs its editable project. Upload it and pass editable_path; use save_pending_version for unfinished work.');
+      if (editablePath) await verifySource(db, assetId, editablePath);
+      let measured: Awaited<ReturnType<typeof readStoredMedia>> | null = null;
+      if (filePath) {
+        try { measured = await readStoredMedia(db, filePath, ct || b.content_type || null); }
+        catch (error) { throw new ApiError(error instanceof StoredMediaError && error.kind === 'unavailable' ? 503 : 400, 'media_verification_failed', error instanceof Error ? error.message : 'The uploaded media could not be verified.'); }
+        if ((b.sha256 != null && b.sha256 !== measured.sha256) || (b.size_bytes != null && Number(b.size_bytes) !== measured.sizeBytes)
+          || (measured.width != null && b.width != null && b.width !== measured.width)
+          || (measured.height != null && b.height != null && b.height !== measured.height))
+          throw new ApiError(400, 'media_metadata_mismatch', 'The supplied fingerprint, size or dimensions differ from the final uploaded media bytes.');
+      }
       const source = { ...(typeof b.source === 'object' && b.source ? b.source : {}), saved_via: 'claude-api', ...(key ? { idempotency_key: key } : {}),
-        ...(b.editable_path ? { editable_path: String(b.editable_path) } : {}), ...(b.processing_id ? { processing_id: String(b.processing_id) } : {}) };
+        ...(editablePath ? { editable_path: editablePath } : {}), ...(b.processing_id ? { processing_id: String(b.processing_id) } : {}) };
       const row = {
         id: 'pending', asset_id: assetId, version: 0, parent_version_id: b.parent_version_id || null, revision_note: b.revision_note ? String(b.revision_note).slice(0, 1000) : null,
         file_path: filePath, poster_path: b.poster_path || null, content_type: ct || b.content_type || null,
-        width: b.width ?? null, height: b.height ?? null, duration_sec: b.duration_sec ?? null, size_bytes: size ?? b.size_bytes ?? null, sha256: b.sha256 || null,
+        width: measured?.width ?? b.width ?? null, height: measured?.height ?? b.height ?? null, duration_sec: measured?.durationSec ?? b.duration_sec ?? null,
+        size_bytes: measured?.sizeBytes ?? size ?? b.size_bytes ?? null, sha256: measured?.sha256 ?? null,
         source, render: pending ? { state: b.render_state, note: b.render_note || 'Pending render' } : { state: 'ready' },
         spec: b.spec ?? null, copy: b.copy || {}, qa: Array.isArray(b.qa) ? b.qa : [], created_by: a.user_id,
       };
@@ -266,7 +365,7 @@ export async function handle(db: SupabaseClient, a: Actor, method: string, parts
 
 /** Everything a person's Claude needs to make one approved revision, and nothing else. */
 async function revisionBrief(db: SupabaseClient, p: any, link: (asset: string, version?: string) => string) {
-  const parent = ok(await db.from('versions').select('*').eq('id', p.reviewed_version_id).single()) as any;
+  const [parent] = await withRecoveredSources(db, [ok(await db.from('versions').select('*').eq('id', p.reviewed_version_id).single())]);
   const latest = ok(await db.from('assets').select('latest_version').eq('id', p.asset_id).single()) as any;
   const paths = [parent.file_path, parent.poster_path, parent.source?.editable_path].filter(Boolean);
   const signed: Record<string, string> = {};
@@ -276,8 +375,9 @@ async function revisionBrief(db: SupabaseClient, p: any, link: (asset: string, v
     processing_id: p.id, rev: p.rev, status: p.status, engine: p.engine, asset_id: p.asset_id,
     claimed_by: names.find(m => m.user_id === p.claimed_by)?.display_name || null, claimed_at: p.claimed_at,
     parent: { version_id: parent.id, version: parent.version, link: link(p.asset_id, parent.id), content_type: parent.content_type, width: parent.width, height: parent.height,
-      duration_sec: parent.duration_sec, copy: parent.copy, source: parent.source, spec: parent.spec,
-      file_url: signed[parent.file_path] || null, poster_url: signed[parent.poster_path] || null, editable_url: signed[parent.source?.editable_path] || null },
+      duration_sec: parent.duration_sec, copy: parent.copy, source: parent.source, source_attachment: parent.source_attachment, spec: parent.spec,
+      file_url: signed[parent.file_path] || null, poster_url: signed[parent.poster_path] || null, editable_url: signed[parent.source?.editable_path] || null,
+      ...resumeContext(parent, signed[parent.source?.editable_path] || null) },
     parent_is_latest: parent.version === latest.latest_version,
     approved_feedback: (p.feedback_snapshot || []).map((x: any) => ({ id: x.comment_id, author: x.author_name, body: x.body, at_sec: x.at_sec, on_version_id: x.version_id, voice_only: x.body === 'Voice note' })),
     owner_note: p.instructions || null, result_version_id: p.result_version_id, message: p.message,

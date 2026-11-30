@@ -19,7 +19,7 @@ export const operationId = (launchId: string, channel: Channel, step: ExecutionS
 
 export type ChannelOutcome = {
   channel: Channel;
-  status: 'active' | 'blocked' | 'needs_reconciliation' | 'in_progress' | 'failed';
+  status: 'paused' | 'active' | 'blocked' | 'needs_reconciliation' | 'in_progress' | 'failed';
   step?: ExecutionStep; operationId?: string; detail: string;
 };
 type StepRow = { operation_id: string; status: string; attempt: number; receipt: any; platform_ids: Record<string, string> | null };
@@ -37,16 +37,22 @@ async function rpc(db: SupabaseClient, fn: string, args: Record<string, unknown>
 }
 
 /** Reload the campaign and confirm it still holds this exact, unexpired authorization with ready assets. */
-async function guard(o: Options, channel: Channel, launchId?: string): Promise<{ state: CampaignState; plan: ChannelPlan }> {
+async function guard(o: Options, channel: Channel, launchId?: string, activationRequired = false): Promise<{ state: CampaignState; plan: ChannelPlan }> {
   const r: any = await o.db.from('campaign_records').select('state').eq('id', o.campaignId).maybeSingle();
   if (r.error || !r.data) throw new Stop({ status: 'blocked', detail: 'Campaign not found' });
   const state = r.data.state as CampaignState; const now = (o.now ?? (() => new Date()))().getTime();
+  if (state.publicationAuthorization) throw new Stop({status:'blocked',detail:'This campaign uses the native preparation publication path. Legacy launch execution cannot consume it.'});
   const fp = planFingerprint(state);
   if (state.status !== 'launch_authorized' || !state.launch || state.launch.status !== 'authorized' || !state.approval || !state.brief
     || state.approval.fingerprint !== fp || state.launch.fingerprint !== fp || (launchId && state.launch.id !== launchId))
     throw new Stop({ status: 'blocked', detail: 'Stale authorization: the plan, approval or launch authorization changed' });
   if (Date.parse(state.launch.expiresAt) <= now || Date.parse(state.brief.spendEndsAt) <= now)
     throw new Stop({ status: 'blocked', detail: 'Stale authorization: launch authorization or spending window expired' });
+  if (activationRequired) {
+    const a = state.launch.activation;
+    if (!a || a.launchId !== state.launch.id || a.fingerprint !== fp || !Number.isFinite(Date.parse(a.expiresAt)) || Date.parse(a.expiresAt) <= now)
+      throw new Stop({ status: 'blocked', detail: 'Separate explicit activation authorization is required for this exact paused plan; it is missing, stale or expired' });
+  }
   try { await assertAssetsReady(o.db, state, channel); }
   catch (e: any) { throw new Stop({ status: 'blocked', detail: e.message }); }
   const plan = deploymentPlan(state).find(p => p.channel === channel);
@@ -127,13 +133,22 @@ async function runStep(o: Options, adapter: CampaignAdapter, state: CampaignStat
   return row;
 }
 
-async function runChannel(o: Options, channel: Channel): Promise<ChannelOutcome> {
+async function runChannel(o: Options, channel: Channel, activate = false): Promise<ChannelOutcome> {
   const adapter = o.adapters[channel];
   if (!adapter || adapter.channel !== channel) return { channel, status: 'blocked', detail: `${channel}: firm account adapter is not connected` };
   try {
-    let { state, plan } = await guard(o, channel);
+    let { state, plan } = await guard(o, channel, undefined, activate);
     const launchId = state.launch!.id;
-    const preBuild = await preflightCheck(o, adapter, plan, 'before build');
+    if (!activate) {
+      const prior = await o.db.from('campaign_execution_steps').select('status').eq('campaign_id', state.id)
+        .eq('launch_id', launchId).eq('channel', channel).eq('step', 'activate').maybeSingle();
+      if (prior.error) throw new Stop({ status: 'blocked', detail: 'Could not read existing activation state; reconcile before publishing' });
+      if (prior.data?.status === 'succeeded') return { channel, status: 'active', step: 'activate', operationId: operationId(launchId, channel, 'activate'),
+        detail: 'An earlier activation receipt is recorded. Publication made no activation call; current platform delivery requires observation.' };
+      if (prior.data?.status === 'unknown' || prior.data?.status === 'claimed') return { channel, status: 'needs_reconciliation', step: 'activate', operationId: operationId(launchId, channel, 'activate'),
+        detail: 'An earlier activation may be in flight or applied. Reconcile it before describing this campaign as paused.' };
+    }
+    const preBuild = activate ? undefined : await preflightCheck(o, adapter, plan, 'before build');
     const built = await runStep(o, adapter, state, channel, 'build_paused', plan, async op => {
       const r = await adapter.buildPaused(plan, op);
       return { outcome: 'succeeded', receipt: { receiptRef: r.receiptRef }, platformIds: r.platformIds };
@@ -145,11 +160,12 @@ async function runChannel(o: Options, channel: Channel): Promise<ChannelOutcome>
       return { outcome: 'succeeded', receipt: { matches: r.matches, previewRefs: r.previewRefs, differences: r.differences } };
     });
     if (!verified.receipt?.matches) return { channel, status: 'blocked', step: 'verify_paused', detail: `Paused build differs from the approved plan: ${(verified.receipt?.differences || []).join('; ')}` };
-    ({ state, plan } = await guard(o, channel, launchId)); // final exact-plan, expiry and asset recheck before spend
+    if (!activate) return { channel, status: 'paused', step: 'verify_paused', detail: 'Published and verified with delivery OFF. A separate explicit activation instruction is required.' };
+    ({ state, plan } = await guard(o, channel, launchId, true)); // final exact-plan, expiry and asset recheck before spend
     const preActivate = await preflightCheck(o, adapter, plan, 'before activation');
     const activePlan = plan;
     await runStep(o, adapter, state, channel, 'activate', { ids, authorizationId: launchId }, async op => {
-      const r = await adapter.activate(ids, launchId, op);
+      const r = await adapter.activate(ids, state.launch!.activation!.id, op);
       return { outcome: r.state === 'active' ? 'succeeded' : 'unknown', receipt: { state: r.state, receiptRef: r.receiptRef } };
     }, { preflight: preActivate, beforeCall: async () => {
       // The earlier readback can be stale: someone may have edited the paused entity since. Read it again now.
@@ -157,7 +173,7 @@ async function runChannel(o: Options, channel: Channel): Promise<ChannelOutcome>
       if (!r.matches) return { proceed: false, evidence: { preActivationReadback: r }, detail: `Paused build drifted from the approved plan: ${r.differences.join('; ')}` };
       // The readback can be slow: recheck authorization, expiry, spending window and assets after it, right
       // before the gate is recorded. The database repeats the authorization check when recording it.
-      try { await guard(o, channel, launchId); }
+      try { await guard(o, channel, launchId, true); }
       catch (e: any) { return { proceed: false, evidence: { preActivationReadback: r, recheck: String(e.message) }, detail: e.message }; }
       return { proceed: true, evidence: { preActivationReadback: r, recheckedAt: (o.now ?? (() => new Date()))().toISOString() } };
     } });
@@ -168,12 +184,22 @@ async function runChannel(o: Options, channel: Channel): Promise<ChannelOutcome>
   }
 }
 
-/** Run (or resume) the authorized launch for every channel in the approved plan. Safe to call repeatedly. */
+/** Publish (or resume publication) with delivery OFF. This entry point cannot activate, even if a grant exists. */
 export async function executeLaunch(o: Options): Promise<ChannelOutcome[]> {
   const r: any = await o.db.from('campaign_records').select('state').eq('id', o.campaignId).maybeSingle();
   const channels = ((r.data?.state as CampaignState | undefined)?.brief?.channels || []).map(p => p.channel);
   const out: ChannelOutcome[] = [];
   for (const c of channels) out.push(await runChannel(o, c)); // sequential: one channel's failure never hides another's
+  return out;
+}
+
+/** Separate worker entry point, used only after a separately persisted authorize_activation command.
+ * No production route, adapter or scheduler is wired to either executor. Legacy launch records fail closed. */
+export async function executeActivation(o: Options): Promise<ChannelOutcome[]> {
+  const r: any = await o.db.from('campaign_records').select('state').eq('id', o.campaignId).maybeSingle();
+  const channels = ((r.data?.state as CampaignState | undefined)?.brief?.channels || []).map(p => p.channel);
+  const out: ChannelOutcome[] = [];
+  for (const c of channels) out.push(await runChannel(o, c, true));
   return out;
 }
 

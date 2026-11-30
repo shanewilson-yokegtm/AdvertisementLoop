@@ -10,7 +10,7 @@ export const playbook = {
     identity: 'Pin the exact approved Ad Studio version. Format adaptations remain linked to the parent concept.',
     objective: 'Use the real website waitlist completion event when receipt and optimization eligibility are verified.',
     quality: 'Qualification is defined in the memo; platform signups and qualified first-party outcomes stay separate.',
-    launch: 'Create paused, verify account, identity, budget, targeting, event, destination, tags and every preview; activate only within the exact authorized plan.',
+    launch: 'Create paused, verify account, identity, budget, targeting, event, destination, tags and every preview; stop with delivery OFF. Activation needs a separate explicit instruction and authorization for that exact paused plan.',
     exceptions: 'Record a changed default, rationale and held-constant choices in the memo before approval.',
   },
   requiredLiveEvidence: ['account_identity', 'event_receipt_and_eligibility', 'audience_controls_and_exclusions', 'asset_readiness', 'placement_previews', 'destination_and_tags', 'budget_and_schedule', 'post_launch_readback'],

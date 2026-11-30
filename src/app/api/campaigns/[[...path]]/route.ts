@@ -4,6 +4,7 @@ import { ApiError, type Actor } from '@/lib/server/api';
 import { handleCampaign } from '@/lib/server/campaign-api';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 120;
 async function run(req: NextRequest, ctx: { params: Promise<{ path?: string[] }> }) {
   try {
     if (req.method !== 'GET' && req.headers.get('origin') !== req.nextUrl.origin)
