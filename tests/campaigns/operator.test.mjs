@@ -118,9 +118,12 @@ test('real Postgres + API: shared edits, exact assets, CAS, replay, imports and 
   assert.equal((await api(creator,'POST',[],create)).repeated,true);
   await assert.rejects(api(viewer,'POST',[],{title:'x',requestKey:'viewer-test'}),/creator/);
   const send=(a,rev,key,command)=>api(a,'POST',[id,'commands'],{expectedRevision:rev,requestKey:key,command});
-  let saved=await send(other,1,'save-brief-0001',{type:'save_brief',brief:fixture});
+  // Keep the historical measurement rows in scope while exercising current launch authorization.
+  const liveBrief = {...fixture, spendEndsAt: new Date(Date.now() + 7 * 86400_000).toISOString(),
+    analyzeAfter: new Date(Date.now() + 10 * 86400_000).toISOString()};
+  let saved=await send(other,1,'save-brief-0001',{type:'save_brief',brief:liveBrief});
   assert.equal(saved.state.ownerId,CREATOR);
-  await assert.rejects(send(creator,1,'stale-save-0001',{type:'save_brief',brief:fixture}),/changed/);
+  await assert.rejects(send(creator,1,'stale-save-0001',{type:'save_brief',brief:liveBrief}),/changed/);
   await assert.rejects(send(creator,2,'bad-approve-0001',{type:'approve',fingerprint:saved.fingerprint}),/approver/);
   await db.exec("update reviews set status='changes' where version_id='fixture-asset_v1'");
   await assert.rejects(send(admin,2,'unready-approve-0001',{type:'approve',fingerprint:saved.fingerprint}),/approved, ready/);
@@ -154,7 +157,7 @@ test('real Postgres + API: shared edits, exact assets, CAS, replay, imports and 
   await db.exec('reset role;'+claims({}));
   assert.equal((await api(viewer,'GET',[id])).state.revision,7);
   // Two writers starting at the same revision: exactly one wins; the other gets a reload conflict.
-  const race=await Promise.allSettled([send(creator,7,'race-save-0001',{type:'save_brief',brief:fixture}),send(other,7,'race-save-0002',{type:'save_brief',brief:fixture})]);
+  const race=await Promise.allSettled([send(creator,7,'race-save-0001',{type:'save_brief',brief:liveBrief}),send(other,7,'race-save-0002',{type:'save_brief',brief:liveBrief})]);
   assert.equal(race.filter(r=>r.status==='fulfilled').length,1);
   assert.equal(race.filter(r=>r.status==='rejected').length,1);
   const tools=new Map(); const {registerCampaignTools}=load('src/lib/campaigns/mcp.ts');

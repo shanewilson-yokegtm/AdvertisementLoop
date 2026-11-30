@@ -44,10 +44,11 @@ export async function setup(prepChanges={}) {
   const prep={...preparation(),...prepChanges};
   for(const ad of prep.ads) {
    const allRenditions = [...ad.renditions];
-   for (const format of ['square','feed45','vertical']) if (!allRenditions.some(r => r.format === format)) allRenditions.push({format,assetId:`fixture_${ad.key}_${format}`,versionId:`fixture_${ad.key}_${format}_v1`});
+   for (const format of ['square','feed45','vertical','reels']) if (!allRenditions.some(r => r.format === format)) allRenditions.push({format,assetId:`fixture_${ad.key}_${format}`,versionId:`fixture_${ad.key}_${format}_v1`});
    for(const r of allRenditions) {
-    const bytes=readFileSync(new URL(`./media-fixtures/${r.format}.${ad.kind==='static'?'png':'mp4'}`,import.meta.url)),sha=createHash('sha256').update(bytes).digest('hex'),mime=ad.kind==='static'?'image/png':'video/mp4';
-    await db.query('insert into assets(id,concept_name,kind,format,created_by,owner_id) values($1,$2,$3,$4,$5,$5)',[r.assetId,ad.key,ad.kind,r.format,creator.user_id]);
+    const mediaFormat = r.format === 'reels' ? 'vertical' : r.format;
+    const bytes=readFileSync(new URL(`./media-fixtures/${mediaFormat}.${ad.kind==='static'?'png':'mp4'}`,import.meta.url)),sha=createHash('sha256').update(bytes).digest('hex'),mime=ad.kind==='static'?'image/png':'video/mp4';
+    await db.query('insert into assets(id,concept_name,kind,format,created_by,owner_id) values($1,$2,$3,$4,$5,$5)',[r.assetId,ad.key,ad.kind,mediaFormat,creator.user_id]);
     await db.query(`insert into versions(id,asset_id,version,file_path,width,height,content_type,sha256,render,created_by) values($1,$2,1,$3,1080,$4,$5,$6,'{"state":"ready"}',$7)`,
       [r.versionId,r.assetId,r.assetId+'/media',r.format==='square'?1080:r.format==='feed45'?1350:1920,mime,sha,creator.user_id]);
     await db.query("insert into reviews(version_id,status,reviewer) values($1,'approved',$2)",[r.versionId,admin.user_id]);

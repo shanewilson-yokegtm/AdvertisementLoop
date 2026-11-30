@@ -12,9 +12,10 @@ const bytesFor=f=>readFileSync(new URL(`./media-fixtures/${f}.png`,import.meta.u
 
 async function legacyFolder(env,{wrongHash=false,wrongGeometry=false}={}) {
   const versions=[];
-  for(const format of ['square','feed45','vertical']) {
-    const id='legacy_'+format,bytes=bytesFor(wrongGeometry&&format==='feed45'?'vertical':format);
-    await env.db.query('insert into assets(id,concept_name,kind,format,owner_id,created_by) values($1,$1,$2,$3,$4,$4)',[id,'static',format,creator.user_id]);
+  for(const format of ['square','feed45','vertical','reels']) {
+    const mediaFormat = format === 'reels' ? 'vertical' : format;
+    const id='legacy_'+format,bytes=bytesFor(wrongGeometry&&format==='feed45'?'vertical':mediaFormat);
+    await env.db.query('insert into assets(id,concept_name,kind,format,owner_id,created_by) values($1,$1,$2,$3,$4,$4)',[id,'static',mediaFormat,creator.user_id]);
     await env.db.query(`insert into versions(id,asset_id,version,file_path,width,height,content_type,size_bytes,sha256,source,copy,render) values('ignored',$1,0,$2,1080,$3,'image/png',$4,$5,'{"source_note_sha256":"do-not-rewrite-this-note"}','{"headline":"Original copy"}','{"state":"ready"}')`,[id,id+'/media',format==='square'?1080:format==='feed45'?1350:1920,bytes.length,wrongHash&&format==='feed45'?'0'.repeat(64):null]);
     await env.db.query("insert into reviews(version_id,status,reviewer) values($1,'approved',$2)",[id+'_v1',admin.user_id]);
     env.client.objects.set(id+'/media',{bytes,size:bytes.length,mimetype:'image/png'});
@@ -22,7 +23,7 @@ async function legacyFolder(env,{wrongHash=false,wrongGeometry=false}={}) {
   }
   const folder=await handleCreativePackages(env.client,creator,'POST',[],{name:'Legacy source metadata',kind:'static',versionId:versions[1]});
   await handleCreativePackages(env.client,admin,'POST',[folder.id,'approve-concept'],{});
-  for(const [i,format] of ['square','feed45','vertical'].entries()) await handleCreativePackages(env.client,creator,'POST',[folder.id,'renditions'],{format,versionId:versions[i]});
+  for(const [i,format] of ['square','feed45','vertical','reels'].entries()) await handleCreativePackages(env.client,creator,'POST',[folder.id,'renditions'],{format,versionId:versions[i]});
   return {folder,versions};
 }
 

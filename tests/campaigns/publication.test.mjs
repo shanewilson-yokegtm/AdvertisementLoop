@@ -346,7 +346,8 @@ test('publication journal is service-only, member-readable, OAuth-table-blocked 
 test('changed source video bytes cannot be uploaded as the approved exact rendition',async()=>{
   const env=await setup();try{
     const a=await env.authorize(),meta=fakeMeta();
-    const source=env.client.objects.get('fixture_cost_feed45/media');source.bytes=Buffer.from('different bytes');
+    const source=env.client.objects.get('fixture_cost_feed45/media');source.bytes = Buffer.from(source.bytes);
+    source.bytes[source.bytes.length - 1] ^= 1;
     const out=await publishPaused(env.client,env.id,a.authorization.id,{graph:meta.graph,maxEffects:20});
     assert.equal(out.status,'blocked');assert.match(out.detail,/actual bytes differ/);assert.equal(meta.writes().length,0);
     assert.equal(meta.writes().some(c=>c.path.endsWith('/advideos')),false);

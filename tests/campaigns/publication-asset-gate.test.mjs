@@ -40,7 +40,7 @@ test('folder approval inspects actual dimensions and refuses a portrait file lab
     env.client.objects.set('forged_feed/media', { bytes, size: bytes.length, mimetype: 'image/png' });
     const p = await handleCreativePackages(env.client, creator, 'POST', [], { name: 'Forged dimensions', kind: 'static',versionId:'forged_feed_v1' });
     await handleCreativePackages(env.client, admin, 'POST', [p.id, 'approve-concept'], {});
-    for (const format of ['square', 'feed45', 'vertical']) await handleCreativePackages(env.client, creator, 'POST', [p.id, 'renditions'], {
+    for (const format of ['square', 'feed45', 'vertical', 'reels']) await handleCreativePackages(env.client, creator, 'POST', [p.id, 'renditions'], {
       format, versionId: format === 'feed45' ? 'forged_feed_v1' : `fixture_work_${format}_v1`,
     });
     await assert.rejects(handleCreativePackages(env.client, admin, 'POST', [p.id, 'approve'], {}), /actual encoding or dimensions/);

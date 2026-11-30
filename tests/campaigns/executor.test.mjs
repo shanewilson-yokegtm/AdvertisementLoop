@@ -26,6 +26,8 @@ const { executeLaunch, executeActivation, reconcileStep, operationId } = load('s
 const { DefiniteFailure, registeredAdapters } = load('src/lib/campaigns/adapters.ts');
 const { digest } = load('src/lib/campaigns/playbook.ts');
 const fixture = JSON.parse(readFileSync(path.join(import.meta.dirname, 'brief.fixture.json')));
+const daysFromNow = days => new Date(Date.now() + days * 86400_000).toISOString();
+Object.assign(fixture, { startsAt: daysFromNow(1), spendEndsAt: daysFromNow(15), analyzeAfter: daysFromNow(19) });
 const CREATOR = '00000000-0000-0000-0000-000000000001', ADMIN = '00000000-0000-0000-0000-000000000003';
 const creator = { user_id: CREATOR, role: 'creator', email: 'one@yokegtm.com', display_name: 'One' };
 const admin = { ...creator, user_id: ADMIN, role: 'admin', email: 'admin@yokegtm.com' };
