@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
@@ -25,6 +25,16 @@ function source(file, mocks = {}) {
   return module.exports;
 }
 const rules = source('src/lib/creative-loop.ts');
+const approvalImagePath = path.resolve(rootDir, '../outputs/designer-briefs/C02-reference.png');
+const approvalPreviewImage = process.env.APPROVAL_PREVIEW_DIR && existsSync(approvalImagePath)
+  ? `data:image/png;base64,${readFileSync(approvalImagePath).toString('base64')}` : undefined;
+function captureApprovalPreview(name) {
+  if (!process.env.APPROVAL_PREVIEW_DIR) return;
+  mkdirSync(process.env.APPROVAL_PREVIEW_DIR, { recursive: true });
+  const css = readFileSync(path.join(rootDir, 'src/app/globals.css'), 'utf8');
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Approve to folder · ${name}</title><style>${css}</style></head><body><main class="wrap">${document.getElementById('root').innerHTML}</main></body></html>`;
+  writeFileSync(path.join(process.env.APPROVAL_PREVIEW_DIR, name + '.html'), html);
+}
 let root;
 async function mount(Component) {
   root = createRoot(document.getElementById('root'));
@@ -40,26 +50,77 @@ let member = { user_id: 'shane', role: 'admin' };
 
 function reviewFixture(initial = [v1], query = '') {
   const writes = []; const pushed = []; const rows = { assets: [asset], versions: initial, reviews: [], comments: [], shares: [], revision_jobs: [], processing: [], higgsfield_jobs: [] };
+  const replaced = []; const queue = { saveError: null, readError: null, assets: [], versions: [], reviews: [] };
   let Page;
   const render = () => root.render(React.createElement(Page));
   const mocks = {
     'next/link': { __esModule: true, default: p => React.createElement('a', p, p.children) },
-    'next/navigation': { useParams: () => ({ id: 'asset' }), useSearchParams: () => new URLSearchParams(query), useRouter: () => ({ replace: url => { query = url.split('?')[1] || ''; render(); }, push: url => { pushed.push(url); } }) },
+    'next/navigation': { useParams: () => ({ id: 'asset' }), useSearchParams: () => new URLSearchParams(query), useRouter: () => ({ replace: url => { replaced.push(url); query = url.split('?')[1] || ''; render(); }, push: url => { pushed.push(url); } }) },
     '@/lib/data': { useRows: table => ({ rows: rows[table], ready: true, reload: () => {} }), useSigned: () => ({}), useMembers: () => () => 'Shane', can: () => true, canManage: (m, a) => m.role === 'admin' || a?.owner_id === m.user_id, fmtDate: () => '', fmtSec: () => '', fmtBytes: () => '', isVideo: () => false, FORMATS: {}, KIND_LABEL: {}, frameLabel: (v, f) => f },
     '@/components/Process': { __esModule: true, default: () => React.createElement('button', { id: 'process-panel', type: 'button' }, 'Process feedback'), activeProcessing: p => (p && ['approved', 'executing'].includes(p.status) ? p : null) },
     '@/components/ChangeLog': { __esModule: true, default: () => null },
     '@/components/Higgsfield': { useHiggsfieldPoll: () => {} },
-    '@/lib/supabase/browser': { sb: () => ({ from: table => ({ insert: async row => { writes.push({ table, ...row }); return { error: null }; }, upsert: async row => { writes.push({ table, ...row }); return { error: null }; }, update: row => ({ eq: async (k, val) => { writes.push({ table, ...row, [k]: val }); return { error: null }; } }) }) }) },
+    '@/lib/supabase/browser': { sb: () => ({ from: table => ({
+      select: () => ({in: async () => ({data:queue[table],error:queue.readError})}),
+      insert: async row => { writes.push({ table, ...row }); return { error: null }; },
+      upsert: async row => { writes.push({ table, ...row }); return { error: queue.saveError }; },
+      update: row => ({ eq: async (k, val) => { writes.push({ table, ...row, [k]: val }); return { error: queue.saveError }; } }) }) }) },
     '@/components/Shell': { useApp: () => ({ member, toast: () => {} }) },
-    '@/components/Media': { Player: ({ v }) => React.createElement('div', { id: 'selected-media' }, v.id) },
+    '@/components/Media': { Player: ({ v }) => React.createElement('div', { id: 'selected-media' }, v.id), Thumb: ({ v }) => React.createElement('img', { 'data-version': v.id, src: approvalPreviewImage, alt: '' }) },
     '@/components/Chips': { statusChip: () => null, renderChip: () => null },
     '@/components/Upload': { __esModule: true, default: () => null },
     '@/components/Share': { __esModule: true, default: () => null },
     '@/components/VoiceNote': { useRecorder: () => ({ state: 'idle', sec: 0, take: null, supported: false, start: async () => {}, stop: () => {}, clear: () => {} }), saveVoiceComment: async () => 'c1', RecordControl: () => null },
   };
   Page = source('src/app/a/[id]/page.tsx', mocks).default;
-  return { Page, rows, writes, render, pushed };
+  return { Page, rows, writes, render, pushed, replaced, queue };
 }
+
+test('review queue advances only after a saved decision, skips reviewed/archived/stale entries, and returns to the filtered queue', async () => {
+  const {startReviewQueue,reviewPath} = source('src/lib/review-queue.ts');
+  const refs = ['asset','decided','archived','stale','next'].map(id => ({assetId:id,versionId:id+'_v1'}));
+  const f = reviewFixture([v1], 'v=asset_v1&review=1');
+  startReviewQueue(refs, 'Clay');
+  f.queue.assets = refs.map(r=>({id:r.assetId,archived:r.assetId==='archived',latest_version:r.assetId==='stale'?2:1}));
+  f.queue.versions = refs.map(r=>({id:r.versionId,asset_id:r.assetId,version:1}));
+  f.queue.reviews = [{version_id:'decided_v1'}];
+  await mount(f.Page);
+  f.queue.saveError = {message:'Save failed'};
+  await act(async()=>button('Approve v1').click());
+  assert.equal(f.replaced.length,0, 'failed save keeps the current review open');
+  f.queue.saveError = null;
+  await act(async()=>button('Approve v1').click());
+  assert.equal(f.replaced.length, 0, 'saved approval pauses for the folder choice');
+  assert.ok(document.querySelector('[role=dialog]'));
+  await act(async () => button('Not now').click());
+  assert.equal(f.replaced.at(-1),reviewPath(refs.at(-1)));
+  await finish();
+
+  const last = reviewFixture([v1], 'v=asset_v1&review=1');
+  startReviewQueue([refs[0]], 'Clay');
+  await mount(last.Page);
+  await act(async()=>button('Reject ad').click());
+  assert.equal(last.replaced.at(-1),'/?view=review&q=Clay');
+  assert.deepEqual(last.pushed,[]);
+  await finish();
+});
+
+test('review queue navigation retries never repeat the saved approval', async () => {
+  const {startReviewQueue} = source('src/lib/review-queue.ts');
+  const f = reviewFixture([v1], 'v=asset_v1&review=1');
+  startReviewQueue([{assetId:'asset',versionId:'asset_v1'},{assetId:'next',versionId:'next_v1'}], '');
+  f.queue.readError = {message:'Offline'};
+  await mount(f.Page);
+  await act(async()=>button('Approve v1').click());
+  await act(async()=>button('Not now').click());
+  assert.equal(f.replaced.length,0);
+  assert.ok(button('Next ad'));
+  f.queue.readError = null;
+  await act(async()=>button('Next ad').click());
+  assert.equal(f.writes.length,1);
+  assert.equal(f.replaced.at(-1),'/?view=review');
+  await finish();
+});
 
 test('realtime upload does not move the media or approval target; explicit selection does', async () => {
   const f = reviewFixture(); await mount(f.Page);
@@ -68,6 +129,7 @@ test('realtime upload does not move the media or approval target; explicit selec
   assert.match(document.body.textContent, /newer version is available/);
   await act(async () => button('Approve v1').click());
   assert.equal(f.writes[0].version_id, v1.id);
+  await act(async () => button('Not now').click());
   assert.equal(document.querySelectorAll('[role="radio"]').length, 0, 'no always-visible version strip');
   assert.match(document.getElementById('viewing').textContent, /Viewing v1 · older, latest is v2/);
   const hist = document.getElementById('history'); assert.equal(hist.open, false);
@@ -76,6 +138,103 @@ test('realtime upload does not move the media or approval target; explicit selec
   await act(async () => [...hist.querySelectorAll('button')].find(b => b.textContent === 'v2').click());
   assert.equal(document.getElementById('selected-media').textContent, v2.id);
   await finish();
+});
+
+test('approval opens a seeded folder confirmation; creation retries keep the exact approved version', async () => {
+  const realFetch = globalThis.fetch;
+  const requests = [];
+  let fail = true;
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url, body: JSON.parse(init.body) });
+    return { ok: !fail, json: async () => fail ? { message: 'Folder service unavailable' } : {
+      folder: { id: 'folder_exact', name: 'Test ad' },
+      renditions: [{ format: 'square', version_id: v1.id }], missingFormats: ['feed45', 'vertical'],
+      production: { status: 'awaiting_production', automatic: false, handoff: 'Continue the exact approved concept in folder_exact, asset asset, version asset_v1.', launchUrl: 'claude://cowork/new?q=Continue%20the%20exact%20approved%20concept' },
+    } };
+  };
+  const f = reviewFixture([v1, v2], 'v=asset_v1');
+  try {
+    await mount(f.Page);
+    await act(async () => button('Approve v1').click());
+    const modal = document.querySelector('[role=dialog]');
+    assert.ok(modal);
+    assert.equal(modal.getAttribute('aria-modal'), 'true');
+    assert.match(modal.textContent, /Do you want to create the folder based off this asset\?/);
+    assert.match(modal.textContent, /Test ad/);
+    assert.match(modal.textContent, /Approved v1/);
+    assert.equal(modal.querySelector('[data-version]').getAttribute('data-version'), v1.id);
+    assert.equal(modal.querySelectorAll('input, select').length, 0, 'the approved file carries its name, media type and source');
+    assert.deepEqual(requests, [], 'approval does not itself create a folder');
+    assert.equal(document.activeElement.textContent, 'Create campaign folder');
+    await act(async () => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })));
+    assert.equal(document.activeElement.textContent, 'Not now', 'keyboard focus stays within the confirmation');
+    captureApprovalPreview('approval-question');
+    // A shared update cannot change the exact version this confirmation is based on.
+    f.rows.versions = [v1, v2, { ...v2, id: 'asset_v3', version: 3 }];
+    await act(f.render);
+    await act(async () => [...modal.querySelectorAll('button')].find(b => b.textContent === 'Create campaign folder').click());
+    assert.deepEqual(requests, [{ url: '/api/creative-packages/from-approved-asset', body: { assetId: 'asset', versionId: v1.id } }]);
+    assert.match(document.querySelector('[role=alert]').textContent, /Folder service unavailable.*approval is saved/);
+    assert.equal(f.writes.length, 1, 'folder failure does not repeat approval');
+    fail = false;
+    await act(async () => [...modal.querySelectorAll('button')].find(b => b.textContent === 'Create campaign folder').click());
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[1], requests[0], 'retry uses the same exact asset/version');
+    assert.match(modal.textContent, /Campaign folder ready/);
+    assert.match(modal.textContent, /1\/4 renditions attached/);
+    assert.doesNotMatch(modal.textContent, /Generating|Rendering|Queued/);
+    const launch = [...modal.querySelectorAll('a')].find(a => a.textContent === 'Prepare assets in Claude');
+    assert.equal(launch.getAttribute('href'), 'claude://cowork/new?q=Continue%20the%20exact%20approved%20concept');
+    assert.equal(document.activeElement, launch, 'success focuses the prepared Claude request');
+    const fallbackSummary = modal.querySelector('.folder-handoff summary');
+    fallbackSummary.focus();
+    await act(async () => fallbackSummary.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })));
+    assert.equal(document.activeElement, launch, 'collapsed fallback fields do not let focus escape the dialog');
+    assert.match(modal.textContent, /Send the prepared request in Claude to begin/);
+    assert.equal(f.writes.length, 1);
+    captureApprovalPreview('folder-created');
+    await act(async () => button('Done').click());
+    assert.equal(document.querySelector('[role=dialog]'), null);
+    assert.equal(document.body.style.overflow, '');
+  } finally { globalThis.fetch = realFetch; await finish(); }
+});
+
+test('approving an existing production rendition reuses its folder without a new-folder prompt', async () => {
+  const realFetch = globalThis.fetch; const requests = [];
+  globalThis.fetch = async (...args) => { requests.push(args); throw new Error('Unexpected folder creation'); };
+  const f = reviewFixture([v1], 'v=asset_v1&review=1');
+  f.rows.creative_package_assets = [{ package_id: 'production_folder', asset_id: 'asset' }];
+  f.rows.creative_package_readiness = [{ id: 'production_folder', name: 'Existing concept', state: 'production', concept_version_id: 'different_seed_v1' }];
+  try {
+    await mount(f.Page);
+    await act(async () => button('Approve v1').click());
+    assert.equal(document.querySelector('[role=dialog]'), null, 'rendition approval is a file review, not a new concept');
+    assert.deepEqual(requests, []);
+    assert.equal(f.writes.length, 1);
+    assert.equal(f.replaced.at(-1), '/?view=review');
+    assert.ok([...document.querySelectorAll('a')].some(a => a.textContent === 'View campaign folder'));
+    assert.equal(button('Create campaign folder'), undefined);
+  } finally { globalThis.fetch = realFetch; await finish(); }
+});
+
+test('failed approval never opens the folder prompt; declining it creates no folder', async () => {
+  const realFetch = globalThis.fetch; const requests = [];
+  globalThis.fetch = async (...args) => { requests.push(args); throw new Error('Unexpected folder write'); };
+  const f = reviewFixture([v1]);
+  try {
+    await mount(f.Page);
+    f.queue.saveError = { message: 'Approval not saved' };
+    await act(async () => button('Approve v1').click());
+    assert.equal(document.querySelector('[role=dialog]'), null);
+    f.queue.saveError = null;
+    await act(async () => button('Approve v1').click());
+    const modal = document.querySelector('[role=dialog]');
+    assert.ok(modal);
+    await act(async () => modal.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    assert.equal(document.querySelector('[role=dialog]'), null, 'Escape has the same effect as Not now');
+    assert.deepEqual(requests, []);
+    assert.equal(document.querySelector('.asset').hasAttribute('inert'), false);
+  } finally { globalThis.fetch = realFetch; await finish(); }
 });
 
 test('a shared link opens its exact version and an unknown version never falls back to latest', async () => {
@@ -428,12 +587,16 @@ test('Higgsfield form: 9 s default, 4-12 s, 720p, sound toggle, one request per 
   globalThis.fetch = realFetch; await finish();
 });
 
-test('Library: one card per asset; same titles are never merged; counts, links and downloads stay per asset', async () => {
+test('Library: explicit folder members stay inside their folder; unrelated same-title assets stay separate', async () => {
   const mk = (id, name, format, owner, status, archived = false) => ({ a: { id, concept_name: name, kind: 'motion', format, archived, owner_id: owner }, v: { id: id + '_v2', asset_id: id, version: 2, file_path: id + '/v2.mp4', poster_path: null, content_type: 'video/mp4', created_at: '2026-10-29T10:00:00Z' }, status });
   // Same title, different owners, and same owner twice: all independent ads.
-  const list = [mk('a1', 'Clay: Credit math', 'feed45', 'shane', 'approved'), mk('a2', 'Clay: Credit math', 'vertical', 'shane', 'approved'),
+  const list = [mk('a0', 'Clay: Credit math', 'square', 'shane', 'approved'), mk('a1', 'Clay: Credit math', 'feed45', 'shane', 'approved'), mk('a2', 'Clay: Credit math', 'vertical', 'shane', 'approved'),
     mk('b1', 'Clay: Credit math', 'vertical', 'teng', 'changes'), mk('b2', 'Other', 'feed45', 'teng', null), mk('c1', 'Old one', 'square', 'shane', null, true)];
-  const rows = { assets: list.map(x => x.a), versions: list.map(x => x.v), reviews: list.filter(x => x.status).map(x => ({ version_id: x.v.id, status: x.status })), comments: [] };
+  const rows = { assets: list.map(x => x.a), versions: list.map(x => x.v), reviews: list.filter(x => x.status).map(x => ({ version_id: x.v.id, status: x.status })), comments: [],
+    creative_package_readiness: [{id:'folder',name:'Clay: Credit math',owner_id:'shane',kind:'motion',state:'approved',ready:true,blockers:[],approved_at:'2026-11-13'},
+      {id:'incomplete',name:'Incomplete concept',owner_id:'shane',kind:'motion',state:'production',ready:false,blockers:['vertical: missing asset']}],
+    creative_package_assets: [],
+    creative_package_renditions: [['square','a0'],['feed45','a1'],['vertical','a2']].map(([format,id])=>({package_id:'folder',format,version_id:id+'_v2'})) };
   const signedFor = [];
   const Page = source('src/app/page.tsx', {
     'next/link': { __esModule: true, default: p => React.createElement('a', p, p.children) },
@@ -445,20 +608,24 @@ test('Library: one card per asset; same titles are never merged; counts, links a
     '@/components/Upload': { __esModule: true, default: () => null }, '@/components/Chips': { statusChip: s => React.createElement('span', null, s), renderChip: () => null },
   }).default;
   await mount(Page);
-  const cards = () => [...document.querySelectorAll('.grid:not(details .grid) .card')];
+  const cards = () => [...document.querySelectorAll('section[aria-label="Individual submissions"] .card')];
   const hrefs = () => cards().map(c => c.querySelector('a').getAttribute('href')).sort();
-  assert.deepEqual(hrefs(), ['/a/a1', '/a/a2', '/a/b1', '/a/b2'], 'four separate ads; the archived one is not in the main grid');
+  assert.deepEqual(hrefs(), ['/a/b1', '/a/b2'], 'explicit members occur once inside their folder; matching titles do not imply membership');
   assert.match(cards().find(c => c.querySelector('a').getAttribute('href') === '/a/b1').querySelector('.sub').textContent, /Teng · 9:16/, 'owner and format on each card');
   const pick = label => [...document.querySelectorAll('[role=radio]')].find(b => b.textContent.startsWith(label));
   const views = [...document.querySelectorAll('[role=radiogroup][aria-label="Show"] [role=radio]')].map(b => b.textContent);
-  assert.deepEqual(views, ['All4', 'Needs review1', 'Feedback for you0', 'Approved2'], 'four views in this order, not a wall of status pills');
+  assert.deepEqual(views, ['All4', 'Needs review1', 'Feedback for you0', 'Approved1'], 'Approved counts complete folders, not individual approved files');
   await act(async () => pick('Needs review').click());
-  assert.deepEqual(hrefs(), ['/a/b2'], 'only live ads whose latest version has no decision: not approved, changes-requested or archived');
+  assert.deepEqual(hrefs(), ['/a/b2?v=b2_v2&review=1'], 'only live pending versions enter the review queue');
+  await act(async()=>cards()[0].querySelector('a').dispatchEvent(new window.MouseEvent('click',{bubbles:true,cancelable:true})));
+  assert.deepEqual(source('src/lib/review-queue.ts').readReviewQueue().items,[{assetId:'b2',versionId:'b2_v2'}]);
   await act(async () => pick('Approved').click());
-  assert.deepEqual(hrefs(), ['/a/a1', '/a/a2']);
-  await act(async () => { [...document.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === 'Download Clay: Credit math, 9:16').click(); await new Promise(r => setTimeout(r, 0)); });
+  assert.deepEqual(hrefs(), [], 'Approved has no standalone asset cards');
+  assert.match(document.body.textContent,/Approved asset folder/);
+  assert.doesNotMatch(document.body.textContent,/Incomplete concept/);
+  await act(async () => { [...document.querySelectorAll('button')].find(b => b.textContent === 'Download Stories · 9:16').click(); await new Promise(r => setTimeout(r, 0)); });
   assert.deepEqual(signedFor.map(x => x[0]), ['a2/v2.mp4'], 'downloads exactly that asset');
-  assert.match(signedFor[0][1], /Clay Credit math 9x16\.mp4/);
+  assert.match(signedFor[0][1], /Clay Credit math_vertical\.mp4/);
   // Feedback is personal by default; an admin widens it deliberately. Counts belong to the one asset.
   await act(async () => pick('Feedback for you').click());
   assert.deepEqual(hrefs(), [], 'nothing waiting on Shane personally');
@@ -471,6 +638,187 @@ test('Library: one card per asset; same titles are never merged; counts, links a
   await act(async () => { setter.call(search, 'teng'); search.dispatchEvent(new window.Event('input', { bubbles: true })); });
   assert.deepEqual(hrefs(), ['/a/b1', '/a/b2'], 'search matches owners too');
   await finish();
+});
+
+test('Library: concept review shows one pinned preview, defers export requirements, and keeps grouped reviews reachable', async () => {
+  const previewAsset = { ...asset, id: 'preview', concept_name: 'Setup', latest_version: 2, format: 'feed45', archived: false };
+  const sibling = { ...asset, id: 'square', concept_name: 'Setup square', format: 'square', archived: false };
+  const unrelated = { ...asset, id: 'other', concept_name: 'Setup', owner_id: 'teng', archived: false };
+  const preview1 = { ...v1, id: 'preview_v1', asset_id: 'preview', width: 1080, height: 1350, created_at: '2026-11-15' };
+  const preview2 = { ...preview1, id: 'preview_v2', version: 2, file_path: 'two.png' };
+  const square = { ...v1, id: 'square_v1', asset_id: 'square', width: 1080, height: 1080, created_at: '2026-11-15' };
+  const folder = { id: 'concept', name: 'Setup concept', owner_id: 'shane', kind: 'static', state: 'concept', ready: false, concept_version_id: 'preview_v1', blockers: ['square: missing asset'], approved_at: null };
+  const rows = { assets: [previewAsset, sibling, unrelated], versions: [preview1, preview2, square, { ...v1, id: 'other_v1', asset_id: 'other' }], reviews: [],
+    creative_package_readiness: [folder], creative_package_assets: [{ package_id: 'concept', asset_id: 'preview' }, { package_id: 'concept', asset_id: 'square' }], creative_package_renditions: [] };
+  const calls = [];
+  const Page = source('src/app/page.tsx', {
+    'next/link': { __esModule: true, default: p => React.createElement('a', p, p.children) },
+    '@/lib/data': { useRows: t => ({ rows: rows[t] || [], ready: true, reload: async () => {} }), useSigned: () => ({}), useMembers: () => id => id === 'shane' ? 'Shane' : 'Teng',
+      useInbox: () => ({ rows: [{ asset_id: 'square', pending: 2 }] }), can: () => true,
+      FORMATS: { feed45: { label: '4:5', w: 1080, h: 1350 }, vertical: { label: '9:16', w: 1080, h: 1920 }, square: { label: '1:1', w: 1080, h: 1080 } }, frameLabel: (_v, f) => f },
+    '@/lib/supabase/browser': { sb: () => ({ rpc: async (name, args) => { calls.push({ name, args }); if (name === 'approve_creative_concept') folder.state = 'production'; return { error: null }; } }) },
+    '@/components/Media': { Thumb: ({ v }) => React.createElement('img', { 'data-version': v.id, alt: 'Preview' }) },
+    '@/components/Shell': { useApp: () => ({ member }) }, '@/components/Upload': { __esModule: true, default: () => null },
+    '@/components/Chips': { statusChip: s => React.createElement('span', null, s), renderChip: () => null },
+  }).default;
+  await mount(Page);
+  assert.equal(document.querySelectorAll('.concept-card').length, 1);
+  assert.equal(document.querySelector('.concept-card img').getAttribute('data-version'), 'preview_v1', 'the concept approval preview is the pinned exact version');
+  assert.equal(document.querySelectorAll('section[aria-label="Individual submissions"] .card').length, 1, 'explicit members have no repeated cards');
+  assert.equal(document.querySelectorAll('.folder-rendition').length, 0, 'no production checklist before concept approval');
+  assert.equal(button('Approve concept').disabled, false);
+  assert.equal(buttonStarting('All').textContent, 'All2', 'counts represent one concept and one independent submission');
+  await act(async () => button('Approve concept').click());
+  assert.deepEqual(calls, [{ name: 'approve_creative_concept', args: { p_id: 'concept' } }]);
+  assert.equal(document.querySelectorAll('.folder-rendition').length, 4, 'production requirements appear after concept approval');
+  const manage = document.querySelector('.folder-manage');
+  assert.ok(manage && !manage.open, 'manual rendition assignment is a secondary repair control');
+  assert.equal(manage.querySelectorAll('select').length, 5, 'manual assignments and optional legacy association stay together');
+  const productionLaunch = [...document.querySelectorAll('.concept-card a')].find(a => a.textContent === 'Prepare assets in Claude');
+  assert.ok(productionLaunch, 'the normal next step is production, not choosing exports');
+  const productionPrompt = new URL(productionLaunch.getAttribute('href')).searchParams.get('q');
+  assert.equal(productionPrompt.split('\n')[0], 'Setup concept — campaign assets', 'the ad name leads the prepared Claude request');
+  assert.match(productionPrompt, /Keep the exact ad name “Setup concept” in this chat’s title/);
+  assert.equal(new URL(productionLaunch.getAttribute('href')).searchParams.has('title'), false, 'no undocumented URL title parameter');
+  const pick = label => [...document.querySelectorAll('[role=radio]')].find(b => b.textContent.startsWith(label));
+  await act(async () => pick('Needs review').click());
+  const groupedReview = [...document.querySelectorAll('.folder-file a')].find(a => a.getAttribute('href') === '/a/square?v=square_v1&review=1');
+  assert.ok(groupedReview, 'pending grouped versions remain reviewable inside their folder');
+  await act(async () => groupedReview.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true })));
+  const queue = source('src/lib/review-queue.ts').readReviewQueue();
+  assert.ok(queue.items.some(r => r.assetId === 'square' && r.versionId === 'square_v1'));
+  assert.ok(queue.items.some(r => r.assetId === 'preview' && r.versionId === 'preview_v2'));
+  assert.ok(!queue.items.some(r => r.versionId === 'preview_v1'), 'review queue uses current pending versions');
+  await act(async () => pick('Feedback for you').click());
+  assert.equal(document.querySelectorAll('.concept-card').length, 1, 'feedback reaches the containing folder');
+  assert.equal(document.querySelectorAll('section[aria-label="Individual submissions"] .card').length, 0);
+  assert.match(document.querySelector('.concept-card').textContent, /2 feedback/);
+  await finish();
+});
+
+test('Library: an empty legacy folder cannot be approved and new submissions require a preview', async () => {
+  const writes = [];
+  const rows = { assets: [asset], versions: [v1], reviews: [], creative_package_assets: [{ package_id: 'with_membership', asset_id: asset.id }], creative_package_renditions: [],
+    creative_package_readiness: ['empty', 'empty2', 'empty3', 'empty4', 'with_membership'].map(id => ({ id, name: id === 'with_membership' ? 'Legacy with linked asset' : 'Legacy empty', owner_id: 'shane', kind: 'static', state: 'concept', ready: false, blockers: [], concept_version_id: null })) };
+  const Page = source('src/app/page.tsx', {
+    'next/link': { __esModule: true, default: p => React.createElement('a', p, p.children) },
+    '@/lib/data': { useRows: t => ({ rows: rows[t] || [], ready: true, reload: async () => {} }), useSigned: () => ({}), useMembers: () => () => 'Shane', useInbox: () => ({ rows: [] }), can: () => true, FORMATS: {}, frameLabel: () => 'square' },
+    '@/lib/supabase/browser': { sb: () => ({ rpc: async (name, args) => { writes.push({ name, args }); return { error: null }; } }) },
+    '@/components/Media': { Thumb: () => null }, '@/components/Shell': { useApp: () => ({ member }) }, '@/components/Upload': { __esModule: true, default: () => null },
+    '@/components/Chips': { statusChip: () => null, renderChip: () => null },
+  }).default;
+  await mount(Page);
+  assert.equal(button('Approve concept'), undefined, 'a name alone cannot be approved');
+  assert.equal(document.querySelectorAll('.folder-rendition').length, 0);
+  await act(async () => button('Submit concept').click());
+  assert.equal(button('Submit for review').disabled, true);
+  assert.equal(document.querySelector('label select[required]').value, '', 'submission requires an explicit saved preview');
+  assert.deepEqual(writes, []);
+  const reconnect = document.querySelector('.folder-reconnect');
+  assert.ok(reconnect && !reconnect.open, 'empty legacy folders stay in one collapsed disclosure');
+  assert.match(reconnect.querySelector('summary').textContent, /Existing folders to reconnect.*\(4\)/);
+  assert.equal(document.querySelectorAll('.concept-library > .concept-grid > .concept-card').length, 1, 'only the folder with explicit membership stays in the main grid');
+  assert.match(document.querySelector('.concept-library > .concept-grid > .concept-card').textContent, /Legacy with linked asset/);
+  assert.equal(reconnect.querySelectorAll('.concept-card').length, 4, 'all four empty folders remain available for repair without data changes');
+  await act(async () => { reconnect.open = true; });
+  const repair = reconnect.querySelector('.concept-card .folder-manage');
+  assert.ok(repair && !repair.open, 'legacy preview selection stays in collapsed Manage folder');
+  assert.equal(repair.querySelector('summary').textContent, 'Manage folder');
+  await act(async () => { repair.open = true; });
+  const chooser = repair.querySelector('select');
+  await act(async () => { chooser.value = v1.id; chooser.dispatchEvent(new window.Event('change', { bubbles: true })); });
+  assert.deepEqual(writes, [{ name: 'set_creative_concept', args: { p_id: 'empty', p_version: v1.id } }]);
+  await finish();
+});
+
+test('Library: checking saved files verifies the exact folder without approving it', async () => {
+  const realFetch = globalThis.fetch; const requests = []; let fail = true; let refreshes = 0;
+  const folder = { id: 'c04_folder', name: 'C04 approved concept', owner_id: 'shane', kind: 'static', state: 'production', ready: false, concept_version_id: 'square_v1', approved_at: null, blockers: ['square: exact saved metadata/checksum missing or changed'] };
+  const formats = { square: { label: '1:1', w: 1080, h: 1080 }, feed45: { label: '4:5', w: 1080, h: 1350 }, vertical: { label: '9:16', w: 1080, h: 1920 } };
+  formats.reels = formats.vertical;
+  const assets = Object.keys(formats).map(format => ({ ...asset, id: format, format, archived: false }));
+  const versions = Object.keys(formats).map(format => ({ ...v1, id: format + '_v1', asset_id: format, width: formats[format].w, height: formats[format].h }));
+  const roles = ['viewer', 'creator', 'approver', 'admin'];
+  const Folders = source('src/components/AssetFolders.tsx', {
+    'next/link': { __esModule: true, default: p => React.createElement('a', p, p.children) },
+    '@/lib/data': { useMembers: () => () => 'Shane', useSigned: () => ({}), can: (m, min) => roles.indexOf(m.role) >= roles.indexOf(min), FORMATS: formats, frameLabel: (_v, f) => f },
+    '@/lib/supabase/browser': { sb: () => ({ rpc: async () => { throw new Error('Inspection must not approve or rewrite membership'); } }) },
+    '@/components/Media': { Thumb: () => null }, '@/components/Chips': { statusChip: () => null, renderChip: () => null },
+  }).default;
+  const props = { packages: [folder], renditions: Object.keys(formats).map(format => ({ package_id: folder.id, format, version_id: format + '_v1' })), memberships: [], assets, versions,
+    reviews: [], member: { user_id: 'shane', role: 'admin' }, approvedOnly: false, view: 'all', pendingFor: () => 0, onReview: () => {}, onSaved: async () => { refreshes++; folder.blockers = []; } };
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url, method: init.method, body: JSON.parse(init.body) });
+    return { ok: !fail, json: async () => fail ? { message: 'Saved checksum does not match' } : { folder, inspectedVersionIds: versions.map(v => v.id), recoveredVersionIds: versions.map(v => v.id) } };
+  };
+  try {
+    await mount(() => React.createElement(Folders, props));
+    const manage = document.querySelector('.folder-manage');
+    assert.ok(manage && !manage.open, 'technical repair is secondary to review');
+    await act(async () => { manage.open = true; });
+    assert.equal(button('Inspect and approve complete folder').disabled, true);
+    await act(async () => button('Check saved files').click());
+    assert.match(document.querySelector('[role=alert]').textContent, /Saved checksum does not match/);
+    assert.equal(refreshes, 0);
+    assert.equal(folder.approved_at, null);
+    fail = false;
+    await act(async () => button('Check saved files').click());
+    assert.deepEqual(requests, [0, 1].map(() => ({ url: '/api/creative-packages/c04_folder/inspect', method: 'POST', body: {} })));
+    assert.match(manage.textContent, /Saved files verified\. Folder approval is unchanged\./);
+    assert.equal(refreshes, 1);
+    assert.equal(folder.approved_at, null);
+    assert.equal(button('Inspect and approve complete folder').disabled, false, 'final business approval remains a separate action');
+    await finish();
+    for (const [actor, expected] of [[{ user_id: 'shane', role: 'creator' }, true], [{ user_id: 'reviewer', role: 'approver' }, true], [{ user_id: 'other', role: 'creator' }, false]]) {
+      await mount(() => React.createElement(Folders, { ...props, member: actor }));
+      assert.equal(!!button('Check saved files'), expected, `inspection access for ${actor.user_id}/${actor.role}`);
+      await finish();
+    }
+  } finally { globalThis.fetch = realFetch; if (root) await finish(); }
+});
+
+test('Library: removing a folder hides only the folder and restore preserves file reviews', async () => {
+  const realFetch = globalThis.fetch; const requests = [];
+  const folder = { id: 'archive_folder', name: 'Reviewed files', owner_id: 'shane', kind: 'static', state: 'production', ready: false, concept_version_id: v1.id, blockers: [], approved_at: null, archived_at: null };
+  const rows = { assets: [{ ...asset, archived: false }], versions: [v1], reviews: [{ version_id: v1.id, status: 'approved' }], creative_package_readiness: [folder],
+    creative_package_assets: [{ package_id: folder.id, asset_id: asset.id }], creative_package_renditions: ['square', 'feed45', 'vertical'].map(format => ({ package_id: folder.id, format, version_id: v1.id })) };
+  let Page;
+  Page = source('src/app/page.tsx', {
+    'next/link': { __esModule: true, default: p => React.createElement('a', p, p.children) },
+    '@/lib/data': { useRows: t => ({ rows: rows[t] || [], ready: true, reload: async () => root.render(React.createElement(Page)) }), useSigned: () => ({}), useMembers: () => () => 'Shane', useInbox: () => ({ rows: [] }), can: () => true,
+      FORMATS: { square: { label: '1:1' }, feed45: { label: '4:5' }, vertical: { label: '9:16' } }, frameLabel: () => '1:1' },
+    '@/lib/supabase/browser': { sb: () => ({ rpc: async () => { throw new Error('Archive must not change reviews or membership'); } }) },
+    '@/components/Media': { Thumb: () => null }, '@/components/Shell': { useApp: () => ({ member }) }, '@/components/Upload': { __esModule: true, default: () => null }, '@/components/Chips': { statusChip: () => null, renderChip: () => null },
+  }).default;
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body); requests.push({ url, body });
+    folder.archived_at = body.archived ? '2026-11-16T18:00:00Z' : null;
+    folder.blockers = body.archived ? ['folder: archived'] : [];
+    return { ok: true, json: async () => ({ folder }) };
+  };
+  try {
+    await mount(Page);
+    assert.match(document.querySelector('.concept-card').textContent, /3\/4 renditions attached.*Prepare remaining sizes/);
+    assert.equal(buttonStarting('Approved').textContent, 'Approved0', 'reviewed files do not imply folder approval');
+    const manage = document.querySelector('.folder-manage');
+    await act(async () => { manage.open = true; });
+    await act(async () => button('Remove folder from view').click());
+    assert.deepEqual(requests, [{ url: '/api/creative-packages/archive_folder/archive', body: { archived: true } }]);
+    assert.equal(document.querySelectorAll('.concept-library > .concept-grid .concept-card').length, 0);
+    assert.equal(document.querySelectorAll('section[aria-label="Individual submissions"] .card').length, 1, 'the original asset remains accessible outside the removed folder');
+    assert.equal(buttonStarting('All').textContent, 'All1', 'removed folders do not add to active counts');
+    assert.equal(buttonStarting('Approved').textContent, 'Approved0');
+    const removed = document.querySelector('.folder-removed');
+    assert.ok(removed && !removed.open, 'removed folders stay in one collapsed restore section');
+    await act(async () => { removed.open = true; });
+    await act(async () => button('Restore folder').click());
+    assert.deepEqual(requests[1], { url: '/api/creative-packages/archive_folder/archive', body: { archived: false } });
+    assert.equal(document.querySelector('.folder-removed'), null);
+    assert.equal(document.querySelectorAll('.concept-library > .concept-grid .concept-card').length, 1);
+    assert.deepEqual(rows.reviews, [{ version_id: v1.id, status: 'approved' }]);
+    assert.equal(rows.assets.length, 1);
+    assert.equal(folder.approved_at, null, 'restoring never grants final approval');
+  } finally { globalThis.fetch = realFetch; await finish(); }
 });
 
 test('Library: members see no admin scope control', async () => {

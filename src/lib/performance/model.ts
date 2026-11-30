@@ -8,7 +8,7 @@ const ALIASES: Record<ResultKey, string[]> = {
   purchase: ['offsite_conversion.fb_pixel_purchase', 'purchase'],
 };
 export type Actions = { action_type: string; value: string }[];
-export type Insight = { ad_id?: string; ad_name?: string; adset_id?: string; adset_name?: string; campaign_id?: string; campaign_name?: string; date_start: string; date_stop: string; spend?: string; impressions?: string; reach?: string; inline_link_clicks?: string; actions?: Actions; publisher_platform?: string };
+export type Insight = { ad_id?: string; ad_name?: string; adset_id?: string; adset_name?: string; campaign_id?: string; campaign_name?: string; date_start: string; date_stop: string; spend?: string; impressions?: string; reach?: string; inline_link_clicks?: string; unique_outbound_clicks?: Actions; unique_outbound_clicks_ctr?: Actions; actions?: Actions; conversions?: Actions; hourly_stats_aggregated_by_advertiser_time_zone?: string; publisher_platform?: string };
 export type Campaign = { id: string; name: string; status?: string; effective_status?: string; objective?: string; daily_budget?: string; lifetime_budget?: string; start_time?: string; stop_time?: string };
 export type AdSet = { id: string; name: string; campaign_id: string; effective_status?: string; daily_budget?: string; lifetime_budget?: string; optimization_goal?: string; billing_event?: string; start_time?: string; end_time?: string; attribution_spec?: { event_type: string; window_days: number }[]; targeting?: Record<string, unknown>; promoted_object?: Record<string, unknown> };
 export type CreativeImage = { hash: string; url: string; width?: number; height?: number };
@@ -23,6 +23,14 @@ export type PerformanceData = {
   current: Insight[]; daily: Insight[]; accountTotal: Insight | null;
   campaignTotals: Insight[]; previous: Insight | null; platforms: Insight[];
   campaignId: string | null; source: 'meta' | 'demo';
+  accountDaily?: Insight[]; campaignDaily?: Insight[];
+  scoreboard?: {
+    activeCampaignIds: string[]; activeTotal: Insight | null;
+    accountSeries: Insight[]; campaignSeries: Insight[];
+    granularity: 'hour' | 'day' | 'week'; allTime: boolean;
+    currentHour: number; trendError: string | null;
+  };
+  yokeFormFill?: { id: string; name: string; actionType: string; metric: 'actions' | 'conversions'; source: 'configured' | 'meta_name' | 'meta_event' } | null;
 };
 export function numeric(value: unknown): number { const n = Number(value ?? 0); return Number.isFinite(n) && n >= 0 ? n : 0; }
 export function resultCount(actions: Actions | undefined, key: ResultKey): number {

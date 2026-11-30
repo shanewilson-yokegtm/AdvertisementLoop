@@ -23,6 +23,9 @@ test('campaign screen preserves permission gates, data states, filters and exact
   const click=async(label)=>{const button=[...el.querySelectorAll('button')].find(b=>b.textContent===label);assert.ok(button,`button ${label}`);await act(async()=>button.click());};
   try{
     await render();assert.match(el.textContent,/GTME waitlist/);
+    await render({displayName:'YOKE__meta__yoke__workflow_comparison__1234567890'});
+    assert.equal(el.querySelector('h1').textContent,'YOKE__meta__yoke__workflow_comparison__1234567890');
+    assert.ok(el.textContent.includes(props.state.title),'the memo title remains visible as context');
     await click('Approve this memo');assert.deepEqual(command,{type:'approve',fingerprint:'fixture-fingerprint'});
     await click('Performance');assert.match(el.textContent,/Missing data is not zero/);assert.equal(el.querySelectorAll('tbody tr').length,0);
     const select=el.querySelector('select');await act(async()=>{select.value='channel';select.dispatchEvent(new window.Event('change',{bubbles:true}));});assert.equal(group,'channel');

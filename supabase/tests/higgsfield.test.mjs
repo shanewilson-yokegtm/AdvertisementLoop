@@ -2,21 +2,11 @@
 // No network, no credits. Usage: node supabase/tests/higgsfield.test.mjs
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
-import ts from 'typescript';
 import { pgClient } from './pgshim.mjs';
+import { load } from '../../tests/campaigns/load.mjs';
 
-const here = import.meta.dirname; const root = path.resolve(here, '../..');
-const require = createRequire(import.meta.url);
-const cache = {};
-function load(file) {
-  if (cache[file]) return cache[file];
-  const code = ts.transpileModule(readFileSync(path.join(root, file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const m = { exports: {} }; cache[file] = m.exports;
-  new Function('require', 'module', 'exports', code)(id => id === './api' ? load('src/lib/server/api.ts') : id === './higgsfield' ? load('src/lib/server/higgsfield.ts') : id === './slack' ? load('src/lib/server/slack.ts') : require(id), m, m.exports);
-  return Object.assign(cache[file], m.exports);
-}
+const here = import.meta.dirname;
 const { generate, refresh, usage, mp4Info } = load('src/lib/server/higgsfield.ts');
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = '') => { cond ? pass++ : fail++; console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${extra ? ` (${extra})` : ''}`); };

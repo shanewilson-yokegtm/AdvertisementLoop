@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import { hostingBriefSchema, type HostingBrief } from './hosting-contracts';
+import { measurementSchema, metaPublicationProfileSchema, type MetaPublicationProfile, type PublicationAuthorization } from './publication-contracts';
 
 export const PLAYBOOK_VERSION = 'yoke-campaigns-v1';
 const text = z.string().trim().min(1).max(2000);
@@ -54,12 +55,16 @@ export type Channel = z.infer<typeof channelSchema>;
 export type ChannelPlan = z.infer<typeof channelPlanSchema>;
 export type Actor = { user_id: string; role: 'viewer' | 'creator' | 'approver' | 'admin'; display_name: string };
 export type Approval = { actor: string; at: string; fingerprint: string };
-export type Launch = { id: string; fingerprint: string; actor: string; at: string; expiresAt: string; status: 'authorized' | 'blocked'; blockers: string[] };
+export type Activation = { id: string; launchId: string; fingerprint: string; actor: string; at: string; expiresAt: string };
+// Existing launch records authorize publication with delivery OFF. They never imply activation authority.
+export type Launch = { id: string; fingerprint: string; actor: string; at: string; expiresAt: string; status: 'authorized' | 'blocked'; blockers: string[]; activation?: Activation };
 export type CampaignState = {
   schemaVersion: 1; id: string; ownerId: string; title: string; revision: number;
   status: 'draft' | 'approved' | 'launch_authorized' | 'launch_blocked' | 'closed';
   playbookVersion: string; planningNotes: string; brief: Brief | null; approval: Approval | null; launch: Launch | null;
   preparation?: HostingBrief | null;
+  publicationProfile?: MetaPublicationProfile | null;
+  publicationAuthorization?: PublicationAuthorization | null;
 };
 const counts = z.number().int().nonnegative();
 export const metricRowSchema = z.object({
@@ -91,11 +96,15 @@ export const observationSchema = z.object({
 }).strict().refine(x => x.settings.channel === x.channel && x.settings.accountId === x.accountId, 'Observation account/channel mismatch');
 export type Observation = z.infer<typeof observationSchema>;
 export const commandSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('apply_naming') }).strict(),
   z.object({ type: z.literal('save_preparation'), preparation: hostingBriefSchema }).strict(),
+  z.object({ type: z.literal('revise_measurement'), measurement: measurementSchema, previousHash: z.string().regex(/^[a-f0-9]{64}$/), reason: text, personConfirmed: z.literal(true) }).strict(),
+  z.object({ type: z.literal('save_publication_profile'), profile: metaPublicationProfileSchema }).strict(),
   z.object({ type: z.literal('save_notes'), notes: z.string().max(12000) }).strict(),
   z.object({ type: z.literal('save_brief'), brief: briefSchema }).strict(),
   z.object({ type: z.literal('approve'), fingerprint: text }).strict(),
   z.object({ type: z.literal('authorize_launch'), fingerprint: text, personConfirmed: z.literal(true) }).strict(),
+  z.object({ type: z.literal('authorize_activation'), fingerprint: text, personConfirmed: z.literal(true) }).strict(),
   z.object({ type: z.literal('attempt_launch') }).strict(),
   z.object({ type: z.literal('observe'), observation: observationSchema }).strict(),
   z.object({ type: z.literal('import_metrics'), batch: metricBatchSchema }).strict(),

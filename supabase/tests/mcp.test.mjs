@@ -7,6 +7,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import ts from 'typescript';
+import { createHash } from 'node:crypto';
 import { SignJWT, generateKeyPair, exportJWK, createLocalJWKSet } from 'jose';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -152,6 +153,13 @@ const up2 = parse(await cT.callTool({ name: 'request_upload_urls', arguments: { 
 ok('owner gets presigned PUT URLs scoped to the ad folder', up2.uploads?.[0]?.path.startsWith(asset.id + '/') && up2.uploads[0].method === 'PUT');
 const unsaved = await cT.callTool({ name: 'save_version', arguments: { asset_id: asset.id, file_path: up2.uploads[0].path, content_type: 'image/png', idempotency_key: 'mcp-save-0001' } });
 ok('saving a file that was never uploaded is refused', unsaved.isError === true && parse(unsaved).error === 'missing_file');
+const sourceUpload = parse(await cT.callTool({ name: 'request_upload_urls', arguments: { asset_id: asset.id, files: [{ name: 'source.svg', content_type: 'image/svg+xml' }] } })).uploads[0];
+await sdb.storage.from('ad-assets').upload(sourceUpload.path, Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), { contentType: 'image/svg+xml' });
+const recoverArgs = { asset_id: asset.id, version_id: v1.id, editable_path: sourceUpload.path, note: 'Original project matched to this exact version' };
+ok('MCP recovery refuses a different owner', (await cH.callTool({ name: 'attach_editable_source', arguments: recoverArgs })).isError === true);
+ok('MCP recovery attaches source as the signed-in owner', parse(await cT.callTool({ name: 'attach_editable_source', arguments: recoverArgs })).attached_by === TENG);
+ok('browser members can read source attachments; connector tokens cannot read them directly', (await asUser(browser, 'select * from version_sources')).rows.length === 1 && (await asUser(connector, 'select * from version_sources')).rows.length === 0);
+ok('browser members cannot bypass the source-recovery API', !!(await rejects(asUser(browser, `insert into version_sources(version_id, editable_path, attached_by, note) values ('${v1.id}', '${sourceUpload.path}', '${TENG}', 'bypass')`))));
 const noConfirm = await cT.callTool({ name: 'higgsfield_generate', arguments: { prompt: 'x', seconds: 4, format: 'vertical', sound: false } });
 ok('paid generation refused without explicit person_confirmed', noConfirm.isError === true);
 const falseConfirm = await cT.callTool({ name: 'post_to_slack', arguments: { asset_id: asset.id, version_id: v1.id, channel_id: 'C0123456', request_id: 'req-00000001', person_confirmed: false } });
@@ -160,15 +168,17 @@ ok('Slack posting refused unless person_confirmed is literally true', falseConfi
 // ---------- Make an approved revision in your own Claude (connector only) ----------
 {
   const tool = async (client, name, args) => { const r = await client.callTool({ name, arguments: args }); return { err: r.isError ? parse(r) : null, data: r.isError ? null : parse(r) }; };
-  const upload = async (client, assetId, label) => {
-    const u = (await tool(client, 'request_upload_urls', { asset_id: assetId, files: [{ name: label, content_type: 'image/png' }] })).data.uploads[0];
-    await sdb.storage.from('ad-assets').upload(u.path, Buffer.alloc(2048, 7), { contentType: 'image/png' });
+  const upload = async (client, assetId, label, contentType = 'image/png') => {
+    const u = (await tool(client, 'request_upload_urls', { asset_id: assetId, files: [{ name: label, content_type: contentType }] })).data.uploads[0];
+    await sdb.storage.from('ad-assets').upload(u.path, contentType==='image/png'?readFileSync(new URL('../../tests/campaigns/media-fixtures/feed45.png',import.meta.url)):Buffer.alloc(2048,7), { contentType });
     return u.path;
   };
-  const save = async (client, assetId, extra = {}) => (await tool(client, 'save_version', { asset_id: assetId, file_path: await upload(client, assetId, 'v'), content_type: 'image/png', idempotency_key: 'k-' + Math.random().toString(36).slice(2, 12), ...extra }));
+  const save = async (client, assetId, extra = {}) => (await tool(client, 'save_version', { asset_id: assetId, file_path: await upload(client, assetId, 'v'), editable_path: await upload(client, assetId, 'source', 'image/svg+xml'), content_type: 'image/png', idempotency_key: 'k-' + Math.random().toString(36).slice(2, 12), ...extra }));
   const q1 = async (sql, args = []) => (await db.query(sql, args)).rows;
   const ad = (await tool(cT, 'create_ad', { concept_name: 'Spreadsheet joke', kind: 'static', format: 'feed45' })).data;
   const p1 = (await save(cT, ad.id)).data;
+  const [verifiedMedia]=await q1('select sha256,width,height from versions where id=$1',[p1.id]);
+  ok('connector saves derive the final bytes fingerprint and dimensions without model-supplied checksum',verifiedMedia.sha256===createHash('sha256').update(readFileSync(new URL('../../tests/campaigns/media-fixtures/feed45.png',import.meta.url))).digest('hex') && verifiedMedia.width===1080 && verifiedMedia.height===1350);
   const fb = async (body, approveIt = true) => { const c = (await tool(cH, 'add_feedback', { asset_id: ad.id, version_id: p1.id, body })).data; if (approveIt) await tool(cT, 'decide_feedback', { asset_id: ad.id, feedback_id: c.id, decision: 'approved' }); return c.id; };
   const yes = await fb('Cut the word Very'), no = await fb('Make it purple', false);
 

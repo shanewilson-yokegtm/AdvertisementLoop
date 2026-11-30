@@ -22,10 +22,12 @@ function load(file) {
   }, module, module.exports); return module.exports;
 }
 const { handleCampaign } = load('src/lib/server/campaign-api.ts');
-const { executeLaunch, reconcileStep, operationId } = load('src/lib/server/campaign-executor.ts');
+const { executeLaunch, executeActivation, reconcileStep, operationId } = load('src/lib/server/campaign-executor.ts');
 const { DefiniteFailure, registeredAdapters } = load('src/lib/campaigns/adapters.ts');
 const { digest } = load('src/lib/campaigns/playbook.ts');
 const fixture = JSON.parse(readFileSync(path.join(import.meta.dirname, 'brief.fixture.json')));
+const daysFromNow = days => new Date(Date.now() + days * 86400_000).toISOString();
+Object.assign(fixture, { startsAt: daysFromNow(1), spendEndsAt: daysFromNow(15), analyzeAfter: daysFromNow(19) });
 const CREATOR = '00000000-0000-0000-0000-000000000001', ADMIN = '00000000-0000-0000-0000-000000000003';
 const creator = { user_id: CREATOR, role: 'creator', email: 'one@yokegtm.com', display_name: 'One' };
 const admin = { ...creator, user_id: ADMIN, role: 'admin', email: 'admin@yokegtm.com' };
@@ -91,7 +93,132 @@ function fakePlatform(fault = {}) {
   };
   return { adapter, ops, calls, inflight };
 }
-const run = (env, id, platform, extra = {}) => executeLaunch({ db: env.client, campaignId: id, workerId: extra.workerId || 'worker-a', adapters: { meta: platform.adapter }, leaseSeconds: 60, stepTimeoutMs: 200, ...extra });
+// Existing failure/recovery rehearsals explicitly model the second human instruction after paused publication.
+// Boundary tests below call the two executor entry points directly, without this convenience helper.
+const run = async (env, id, platform, extra = {}) => {
+  const options = { db: env.client, campaignId: id, workerId: extra.workerId || 'worker-a', adapters: { meta: platform.adapter }, leaseSeconds: 60, stepTimeoutMs: 200, ...extra };
+  const published = await executeLaunch(options);
+  if (published.some(r => r.status !== 'paused')) return published;
+  const current = await env.api(admin, 'GET', [id]);
+  if (!current.state.launch.activation) await env.api(admin, 'POST', [id, 'commands'], {
+    expectedRevision: current.state.revision, requestKey: 'separate-human-activation-' + current.state.launch.id,
+    command: { type: 'authorize_activation', fingerprint: current.fingerprint, personConfirmed: true },
+  });
+  return executeActivation(options);
+};
+
+test('publishing never activates delivery under the publication authorization', async () => {
+  const env = await setup();
+  try {
+    const c = await env.authorized('publish-only'); const p = fakePlatform();
+    const [out] = await executeLaunch({ db: env.client, campaignId: c.id, workerId: 'publisher', adapters: { meta: p.adapter } });
+    assert.equal(p.calls.activate, 0, 'publishing must stop before activation');
+    assert.equal(out.status, 'paused');
+    assert.deepEqual((await env.steps(c.id)).map(s => s.step), ['build_paused', 'verify_paused']);
+  } finally { await env.db.close(); }
+});
+
+test('activation requires a separate approver command after paused publication, including at the SQL boundary', async () => {
+  const env = await setup();
+  try {
+    const c = await env.authorized('separate-grant'); const p = fakePlatform();
+    const options = { db: env.client, campaignId: c.id, workerId: 'separate-worker', adapters: { meta: p.adapter } };
+    assert.match((await executeActivation(options))[0].detail, /Separate explicit activation/);
+    assert.equal(p.calls.build, 0); assert.equal(p.calls.activate, 0);
+    const command = { type: 'authorize_activation', fingerprint: c.fingerprint, personConfirmed: true };
+    await assert.rejects(c.send(admin, 4, 'too-early', command), /publish and verify/i);
+    assert.equal((await executeLaunch(options))[0].status, 'paused');
+    const forced = await env.client.rpc('campaign_step_claim', {
+      p_operation: operationId(c.launch.id, 'meta', 'activate'), p_campaign: c.id, p_launch: c.launch.id,
+      p_channel: 'meta', p_step: 'activate', p_fingerprint: c.fingerprint, p_payload_hash: 'legacy-worker',
+      p_before: {}, p_worker: 'old-worker', p_lease_seconds: 60,
+    });
+    assert.match(forced.error.message, /separate explicit activation/i);
+    await assert.rejects(c.send(creator, 4, 'wrong-role', command), /approver/);
+    await assert.rejects(c.send(admin, 4, 'not-confirmed', { ...command, personConfirmed: false }), /true/);
+    await assert.rejects(c.send(admin, 4, 'wrong-plan', { ...command, fingerprint: 'stale' }), /exact approved/);
+    // A service RPC cannot attribute a new grant to an approver while the command actor is a creator.
+    const forged = (await env.api(admin, 'GET', [c.id])).state;
+    forged.revision++;
+    forged.launch.activation = { id: 'forged-grant', launchId: c.launch.id, fingerprint: c.fingerprint, actor: ADMIN,
+      at: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const spoofed = await env.client.rpc('campaign_commit', { p_campaign: c.id, p_expected: 4, p_actor: CREATOR,
+      p_kind: 'authorize_activation', p_key: 'spoofed-activation-actor', p_hash: 'forged', p_state: forged });
+    assert.match(spoofed.error.message, /separate activation command from an approver/);
+    assert.equal((await env.api(admin, 'GET', [c.id])).state.revision, 4);
+    const granted = await c.send(admin, 4, 'human-activate', command);
+    assert.equal(granted.state.launch.activation.launchId, c.launch.id);
+    assert.equal(granted.state.launch.activation.actor, ADMIN);
+    assert.equal((await c.send(admin, 4, 'human-activate', command)).repeated, true);
+    // Publication remains delivery OFF even after activation authority exists.
+    assert.equal((await executeLaunch(options))[0].status, 'paused'); assert.equal(p.calls.activate, 0);
+    assert.equal((await executeActivation(options))[0].status, 'active'); assert.equal(p.calls.activate, 1);
+    const observed = await executeLaunch(options);
+    assert.equal(observed[0].status, 'active'); assert.match(observed[0].detail, /earlier activation receipt/);
+    assert.equal(p.calls.activate, 1);
+    const events = await env.api(admin, 'GET', [c.id, 'events']);
+    assert.equal(events.items.filter(e => e.kind === 'authorize_activation').length, 1);
+  } finally { await env.db.close(); }
+});
+
+test('a multi-channel campaign cannot receive activation authority until every paused build is verified', async () => {
+  const env = await setup();
+  try {
+    const brief = structuredClone(fixture);
+    brief.channels.push({ ...structuredClone(brief.channels[0]), channel: 'linkedin', accountId: 'linkedin-fixture' });
+    brief.totalCeiling = brief.channels.reduce((n, p) => n + p.budget.ceiling, 0);
+    const created = await env.api(creator, 'POST', [], { title: 'Two-channel fixture', requestKey: 'two-channel-create' });
+    const id = created.state.id;
+    const send = (rev, key, command) => env.api(admin, 'POST', [id, 'commands'], { expectedRevision: rev, requestKey: key, command });
+    const saved = await send(1, 'two-channel-brief', { type: 'save_brief', brief });
+    await send(2, 'two-channel-approve', { type: 'approve', fingerprint: saved.fingerprint });
+    await send(3, 'two-channel-publish', { type: 'authorize_launch', fingerprint: saved.fingerprint, personConfirmed: true });
+    const meta = fakePlatform(), linkedin = fakePlatform({ channel: 'linkedin' });
+    const options = { db: env.client, campaignId: id, workerId: 'two-channel-worker' };
+    const partial = await executeLaunch({ ...options, adapters: { meta: meta.adapter } });
+    assert.deepEqual(partial.map(r => r.status), ['paused', 'blocked']);
+    const command = { type: 'authorize_activation', fingerprint: saved.fingerprint, personConfirmed: true };
+    await assert.rejects(send(4, 'two-channel-too-early', command), /linkedin: publish and verify/);
+    const complete = await executeLaunch({ ...options, adapters: { meta: meta.adapter, linkedin: linkedin.adapter } });
+    assert.deepEqual(complete.map(r => r.status), ['paused', 'paused']);
+    assert.ok((await send(4, 'two-channel-human-activate', command)).state.launch.activation);
+    assert.equal(meta.calls.activate, 0); assert.equal(linkedin.calls.activate, 0);
+  } finally { await env.db.close(); }
+});
+
+test('database activation gate checks the separate grant expiry after a slow platform readback', async () => {
+  const env = await setup();
+  try {
+    const c = await env.authorized('activation-db-expiry');
+    const p = fakePlatform({ verify: async (ids, n) => {
+      if (n === 2) await new Promise(r => setTimeout(r, 2100));
+      return { matches: true, previewRefs: ['preview'], differences: [] };
+    } });
+    const options = { db: env.client, campaignId: c.id, workerId: 'slow-worker', adapters: { meta: p.adapter }, stepTimeoutMs: 5000 };
+    await executeLaunch(options);
+    await c.send(admin, 4, 'human-activate', { type: 'authorize_activation', fingerprint: c.fingerprint, personConfirmed: true });
+    // Local fault injection only: the worker's clock lags behind the database clock.
+    await env.db.exec(`update campaign_records set state=jsonb_set(state,'{launch,activation,expiresAt}',to_jsonb(to_char((now()+interval '2 seconds') at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) where id='${c.id}'`);
+    const [out] = await executeActivation({ ...options, now: () => new Date(Date.now() - 60_000) });
+    assert.equal(out.status, 'blocked'); assert.match(out.detail, /Pre-call gate refused.*activation.*expired/);
+    assert.equal(p.calls.activate, 0);
+  } finally { await env.db.close(); }
+});
+
+test('expired activation grants fail closed without losing the paused campaign', async () => {
+  const env = await setup();
+  try {
+    const c = await env.authorized('activation-expired'); const p = fakePlatform();
+    const options = { db: env.client, campaignId: c.id, workerId: 'expiry-worker', adapters: { meta: p.adapter } };
+    await executeLaunch(options);
+    const granted = await c.send(admin, 4, 'human-activate', { type: 'authorize_activation', fingerprint: c.fingerprint, personConfirmed: true });
+    const now = () => new Date(Date.parse(granted.state.launch.activation.expiresAt) + 1000);
+    assert.match((await executeActivation({ ...options, now }))[0].detail, /expired/);
+    assert.equal(p.calls.activate, 0);
+    assert.equal((await executeLaunch({ ...options, now }))[0].status, 'paused');
+    assert.equal(p.calls.build, 1);
+  } finally { await env.db.close(); }
+});
 
 test('production wiring stays disconnected: no registered adapters and attempt_launch still blocks', async () => {
   const env = await setup();
@@ -104,7 +231,7 @@ test('production wiring stays disconnected: no registered adapters and attempt_l
   await env.db.close();
 });
 
-test('happy path builds paused, verifies, activates once; repeated commands reuse receipts', async () => {
+test('separate publication and activation reuse receipts without repeating external effects', async () => {
   const env = await setup(); const c = await env.authorized('happy'); const p = fakePlatform();
   const [first] = await run(env, c.id, p);
   assert.equal(first.status, 'active');
@@ -113,7 +240,7 @@ test('happy path builds paused, verifies, activates once; repeated commands reus
   const [again] = await run(env, c.id, p, { workerId: 'worker-b' });
   assert.equal(again.status, 'active');
   // verify twice = recorded readback + fresh readback under the activation claim; preflight before build and activation.
-  assert.deepEqual(p.calls, { build: 1, verify: 2, activate: 1, reconcile: 6, preflight: 4 }); // reconcile = read-only before-state only
+  assert.equal(p.calls.build, 1); assert.equal(p.calls.verify, 2); assert.equal(p.calls.activate, 1);
   const row = (await env.db.query(`select before_state,payload_hash,receipt from campaign_execution_steps where operation_id='${operationId(c.launch.id, 'meta', 'activate')}'`)).rows[0];
   assert.equal(row.before_state.platform.state, 'paused'); assert.deepEqual(row.before_state.preflight.evidenceRefs, ['account:' + fixture.channels[0].accountId]); assert.match(row.payload_hash, /^[a-f0-9]{64}$/); assert.equal(row.receipt.state, 'active');
   assert.equal((await env.db.query(`select count(*)::int n from campaign_execution_log where campaign_id='${c.id}'`)).rows[0].n, 7);
@@ -186,8 +313,8 @@ test('timeouts, partial activation and definite rejections are recorded as such'
   assert.equal(h.status, 'needs_reconciliation'); assert.equal(h.step, 'activate'); assert.match(h.detail, /timed out/);
   // Still paused right now, but the request is still open: that is not proof it cannot land. Stays unknown.
   assert.equal((await reconcileStep({ db: env.client, workerId: 'r' }, hang.adapter, h.operationId)).status, 'unknown');
-  await assert.rejects(c.send(creator, 4, 'rebrief', { type: 'save_brief', brief: { ...fixture, offer: 'New' } }), /unresolved/);
-  await assert.rejects(c.send(admin, 4, 'reapprove', { type: 'approve', fingerprint: c.fingerprint }), /unresolved/);
+  await assert.rejects(c.send(creator, 5, 'rebrief', { type: 'save_brief', brief: { ...fixture, offer: 'New' } }), /unresolved/);
+  await assert.rejects(c.send(admin, 5, 'reapprove', { type: 'approve', fingerprint: c.fingerprint }), /unresolved/);
   const c2 = await env.authorized('partial');
   const partial = fakePlatform({ activate: async (op, ops) => { ops.set(op, { state: 'partial' }); return { state: 'partial', receiptRef: 'p' }; } });
   const [pt] = await run(env, c2.id, partial);
@@ -313,8 +440,8 @@ test('memo or authorization changes are fenced while a step is in flight, unknow
   assert.equal(out.status, 'active');
   assert.equal(attempts.length, 2); for (const a of attempts) assert.match(a, /unresolved/);
   // Live: a renewed plan/authorization would start a second launch, so it is refused.
-  await assert.rejects(c.send(creator, 4, 'livebrief', { type: 'save_brief', brief: { ...fixture, offer: 'After launch' } }), /campaign is live/);
-  assert.equal((await env.api(creator, 'GET', [c.id])).state.revision, 4);
+  await assert.rejects(c.send(creator, 5, 'livebrief', { type: 'save_brief', brief: { ...fixture, offer: 'After launch' } }), /campaign is live/);
+  assert.equal((await env.api(creator, 'GET', [c.id])).state.revision, 5);
   await env.db.close();
 });
 

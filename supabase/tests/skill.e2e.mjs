@@ -2,25 +2,15 @@
 // -> every migration in PGlite. Storage is a local stand-in that receives the actual uploaded bytes.
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync, writeFileSync, mkdtempSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { execFileSync, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const execFileP = promisify(execFile);
 import { createHash } from 'node:crypto';
 import http from 'node:http'; import os from 'node:os'; import path from 'node:path';
-import ts from 'typescript';
 import { pgClient } from './pgshim.mjs';
+import { load } from '../../tests/campaigns/load.mjs';
 
 const here = import.meta.dirname; const root = path.resolve(here, '../..');
-const require = createRequire(import.meta.url);
-const modules = {};
-function load(file) {
-  if (modules[file]) return modules[file];
-  const code = ts.transpileModule(readFileSync(path.join(root, file), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  const m = { exports: {} }; modules[file] = m.exports;
-  new Function('require', 'module', 'exports', code)(id => ['./slack', './api', './higgsfield'].includes(id) ? load(`src/lib/server/${id.slice(2)}.ts`) : require(id), m, m.exports);
-  return Object.assign(modules[file], m.exports);
-}
 const { authenticate, handle, ApiError } = load('src/lib/server/api.ts');
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = '') => { cond ? pass++ : fail++; console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${extra ? ` (${extra})` : ''}`); };
@@ -97,7 +87,7 @@ r = (await run('teng', ['create', '--name', 'Follow-ups motion', '--kind', 'moti
 const M = r.out.id;
 r = (await run('teng', ['save', M, '--file', mp4, '--poster', poster, '--source', src, '--meta', JSON.stringify({ duration_sec: 2, width: 1080, height: 1920 })]));
 ok('save a real MP4 with poster and timeline source', r.code === 0 && r.out.uploaded[mp4].content_type === 'video/mp4' && r.out.uploaded[poster].content_type === 'image/jpeg');
-r = (await run('teng', ['save', M, '--file', webm, '--meta', '{}', '--key', 'webm-test']));
+r = (await run('teng', ['save', M, '--file', webm, '--source', src, '--meta', '{}', '--key', 'webm-test']));
 ok('a WebM named .mp4 is sent as video/webm, not renamed', r.code === 0 && r.out.uploaded[webm].content_type === 'video/webm');
 
 // fresh conversation: retrieve everything by id
@@ -105,6 +95,16 @@ r = (await run('teng', ['get', M]));
 const mv1 = r.out.versions.find(v => v.version === 1);
 const fetched = Buffer.from(await (await fetch(mv1.file_url)).arrayBuffer());
 ok('a fresh conversation retrieves the video, poster and source', createHash('sha256').update(fetched).digest('hex') === sha(mp4) && mv1.poster_url && mv1.editable_url && mv1.content_type === 'video/mp4');
+
+const recoveredAd = (await run('teng', ['create', '--name', 'Source recovery test', '--kind', 'static', '--format', 'square'])).out.id;
+const pendingId = (await run('teng', ['save-pending', recoveredAd, '--note', 'Original project recovery'])).out.id;
+r = await run('teng', ['attach-source', recoveredAd, '--version', pendingId, '--source', src, '--note', 'Matched the exact original project to the saved record']);
+ok('helper uploads source and attaches it without creating another creative version', r.code === 0 && r.out.version_id === pendingId && (await db.query('select latest_version from assets where id=$1', [recoveredAd])).rows[0].latest_version === 1);
+const storedBeforeRetry = bytes.size;
+r = await run('teng', ['attach-source', recoveredAd, '--version', pendingId, '--source', src, '--note', 'Retry']);
+ok('helper source recovery retry compares bytes and creates no duplicate uploads', r.code === 0 && r.out.duplicate === true && bytes.size === storedBeforeRetry);
+r = await run('teng', ['attach-source', recoveredAd, '--version', pendingId, '--source', png, '--note', 'Wrong source']);
+ok('helper source recovery refuses different bytes without overwriting', r.code === 1 && r.out.error === 'conflict');
 
 // The actual Python Higgsfield commands cross HTTP and the real handler; only the paid provider is replaced.
 const realFetch = globalThis.fetch;
@@ -146,7 +146,7 @@ let p = (await run('teng', ['process', S])).out;
 const cid = (await run('teng', ['get', S])).out.comments[0].id;
 p = (await run('teng', ['propose', p.id, '--rev', String(p.rev), '--json', JSON.stringify({ summary: 'One headline change', items: [{ comment_ids: [cid], kind: 'compatible', change: 'Cut headline to 5 words' }] })])).out;
 p = (await run('teng', ['approve', p.id, '--rev', String(p.rev), '--decisions', JSON.stringify([{ comment_id: cid, decision: 'apply' }]), '--instructions', 'Apply Henry’s headline'])).out;
-r = (await run('teng', ['save', S, '--file', png, '--parent', `${S}_v1`, '--review', p.id, '--note', 'Shorter headline', '--meta', '{}', '--key', 'rev-1']));
+r = (await run('teng', ['save', S, '--file', png, '--source', src, '--parent', `${S}_v1`, '--review', p.id, '--note', 'Shorter headline', '--meta', '{}', '--key', 'rev-1']));
 ok('revision saved as v2 on top of v1', r.code === 0 && r.out.id === `${S}_v2`, JSON.stringify(r.out).slice(0, 200));
 r = (await run('teng', ['complete', p.id, '--rev', String(p.rev), '--version', `${S}_v2`, '--note', 'Applied headline']));
 ok('review completed; feedback resolved into v2', r.code === 0 && r.out.status === 'done' && (await run('teng', ['get', S])).out.comments[0].status === 'applied');

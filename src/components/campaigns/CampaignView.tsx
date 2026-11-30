@@ -2,10 +2,12 @@
 import { useState } from 'react';
 import type { CampaignState } from '@/lib/campaigns/contracts';
 import HostingPanel from './HostingPanel';
+import PublicationPanel from './PublicationPanel';
 
-type Props = { state: CampaignState; memo: string | null; fingerprint: string; canApprove: boolean; canEdit?: boolean;
+type Props = { state: CampaignState; displayName?: string; memo: string | null; fingerprint: string; canApprove: boolean; canEdit?: boolean;
   pending: boolean; onCommand: (command: Record<string, unknown>, expectedRevision?: number) => Promise<boolean> | void; audit: any; performance: any; closeout: any;
-  groupBy: string; onGroupBy: (s: string) => void; from: string; to: string; onFrom: (s: string) => void; onTo: (s: string) => void };
+  groupBy: string; onGroupBy: (s: string) => void; from: string; to: string; onFrom: (s: string) => void; onTo: (s: string) => void;
+  onRefresh?:()=>Promise<void>|void };
 const pretty = (s: string) => s.replaceAll('_',' ');
 const value = (v: number | null | undefined) => v == null ? 'Unavailable' : new Intl.NumberFormat('en', { maximumFractionDigits: 2 }).format(v);
 export default function CampaignView(p: Props) {
@@ -16,7 +18,9 @@ export default function CampaignView(p: Props) {
   const notesChangedElsewhere = editing && notesRevision !== s.revision;
   const beginEditing = () => { setNotes(s.planningNotes); setNotesRevision(s.revision); setEditing(true); setSaved(false); };
   return <section>
-    <div className="head"><div><h1>{s.title}</h1><p className="muted">Revision {s.revision} · {s.playbookVersion} · <span className="chip">{pretty(s.status)}</span></p></div>
+    <div className="head"><div style={{minWidth:0,overflowWrap:'anywhere'}}><h1>{p.displayName || s.title}</h1>
+      {p.displayName && p.displayName !== s.title ? <p>{s.title}</p> : null}
+      <p className="muted">Revision {s.revision} · {s.playbookVersion} · <span className="chip">{pretty(s.status)}</span></p></div>
       <button className="btn" onClick={async () => { try { await navigator.clipboard.writeText(`Use the Yoke campaign-operator skill to continue campaign ${s.id}. Read the shared record first. Help me reach an approved one-page campaign memo.`); setCopied(true); } catch { setCopied(false); window.alert(`Continue campaign ${s.id} with the campaign-operator skill in Claude.`); } }}>{copied ? 'Prompt copied' : 'Continue in Claude'}</button>
     </div>
     <nav className="tabs" aria-label="Campaign views">{['Memo','Prepare','Execution','Audit','Performance','Closeout'].map(t => <button key={t} aria-pressed={view === t} onClick={() => setView(t)}>{t}</button>)}</nav>
@@ -46,7 +50,7 @@ export default function CampaignView(p: Props) {
       {p.canApprove && s.brief && s.status !== 'closed' ? <button className="btn primary" disabled={p.pending || !!s.approval} onClick={() => p.onCommand({ type: 'approve', fingerprint: p.fingerprint })}>{s.approval ? 'Memo approved' : 'Approve this memo'}</button> : null}
       {s.approval ? <p className="muted">Approved {new Date(s.approval.at).toLocaleString()}. Launch authorization is recorded separately when you say go.</p> : null}
     </> : null}
-    {view === 'Execution' ? <>
+    {view === 'Execution' && s.preparation ? <PublicationPanel campaignId={s.id} revision={s.revision} canApprove={p.canApprove} canRun={!!p.canEdit} onRefresh={p.onRefresh}/> : view === 'Execution' ? <>
       <h2>Account connections pending</h2><p>Meta and LinkedIn execution adapters are not connected. No campaign can launch from this scaffold.</p>
       {s.launch ? <p>Launch request: {pretty(s.launch.status)} · expires {new Date(s.launch.expiresAt).toLocaleString()}</p> : null}
       {s.launch?.blockers.map(b => <p key={b} role="status">{b}</p>)}
