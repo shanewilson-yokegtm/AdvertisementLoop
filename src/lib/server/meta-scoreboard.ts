@@ -59,17 +59,14 @@ export async function loadMetaScoreboard(
   };
   let range = requested;
   if (allTime) {
-    // Start at the earliest available delivery week, rather than plotting years before the account ran ads.
-    const history = !activeCampaignIds.length
-      ? []
-      : await graph.pages<Insight>(`${accountPath}/insights`, {
-          ...common,
-          ...activeFilter,
-          level: "account",
-          fields: "date_start,date_stop,spend,impressions",
-          date_preset: "maximum",
-          time_increment: "7",
-        });
+    // Use account-wide history: a paused campaign can predate the oldest active one.
+    const history = await graph.pages<Insight>(`${accountPath}/insights`, {
+      ...common,
+      level: "account",
+      fields: "date_start,date_stop,spend,impressions",
+      date_preset: "maximum",
+      time_increment: "7",
+    });
     range = {
       from:
         history
@@ -123,27 +120,44 @@ export async function loadMetaScoreboard(
       : { time_increment: granularity === "week" ? "7" : "1" };
   // Spend in this exact period determines membership. Resolve it before requesting
   // deduplicated aggregates, so zero-spend inventory cannot affect any overview metric.
-  const campaignTotals = (await query("campaign", false)).filter(
-    (row) => numeric(row.spend) > 0,
-  );
+  const campaignTotals = (
+    await query("campaign", false, {
+      fields: fields + ",impressions,inline_link_clicks",
+    })
+  ).filter((row) => numeric(row.spend) > 0);
   const spendingIds = new Set(campaignTotals.map((row) => row.campaign_id));
   activeCampaignIds = activeCampaignIds.filter((id) => spendingIds.has(id));
   activeFilter.filtering = JSON.stringify([
     { field: "campaign.id", operator: "IN", value: activeCampaignIds },
   ]);
-  const [total, trend] = await Promise.all([
+  // Drilldowns include paused and historical inventory with spend in the
+  // selected window. Each row is a Meta aggregate for that entire window.
+  const drilldownQuery = (level: "adset" | "ad") => {
+    if (!spendingIds.size) return Promise.resolve([] as Insight[]);
+    const detailFields =
+      "date_start,date_stop,campaign_id,adset_id,adset_name,spend,impressions,inline_link_clicks,actions,conversions";
+    return query(level, false, {
+      fields: level === "ad" ? detailFields + ",ad_id,ad_name" : detailFields,
+      filtering: JSON.stringify([
+        { field: "campaign.id", operator: "IN", value: [...spendingIds] },
+      ]),
+    });
+  };
+  const [total, [accountTrend, campaignTrend, adSetInsights, assets]] = await Promise.all([
     query("account", true),
     Promise.allSettled([
       query("account", true, interval),
       granularity === "hour"
         ? Promise.resolve([] as Insight[])
         : query("campaign", true, interval),
+      drilldownQuery("adset"),
+      drilldownQuery("ad"),
     ]),
   ]);
   const adsets = metadata[0].status === "fulfilled" ? metadata[0].value : [];
   const custom = metadata[1].status === "fulfilled" ? metadata[1].value : [];
-  const accountSeries = trend[0].status === "fulfilled" ? trend[0].value : [];
-  const campaignSeries = trend[1].status === "fulfilled" ? trend[1].value : [];
+  const accountSeries = accountTrend.status === "fulfilled" ? accountTrend.value : [];
+  const campaignSeries = campaignTrend.status === "fulfilled" ? campaignTrend.value : [];
   const yokeFormFill = resolveYokeFormFill(
     custom,
     adsets,
@@ -155,7 +169,7 @@ export async function loadMetaScoreboard(
     : [
         "YokeFormFill could not be identified uniquely. Conversion totals that need this event are unavailable.",
       ];
-  const failed = trend.find((r) => r.status === "rejected");
+  const failed = [accountTrend, campaignTrend].find((r) => r.status === "rejected");
   const trendError =
     failed?.status === "rejected"
       ? `The trend could not be loaded. ${failed.reason instanceof MetaReportingError ? failed.reason.message : "Refresh to try again."}`
@@ -177,7 +191,7 @@ export async function loadMetaScoreboard(
     campaigns,
     adsets,
     ads: [],
-    current: [],
+    current: assets.status === "fulfilled" ? assets.value : [],
     daily: [],
     previous: null,
     platforms: [],
@@ -195,6 +209,15 @@ export async function loadMetaScoreboard(
       allTime,
       currentHour,
       trendError,
+      adSetTotals: adSetInsights.status === "fulfilled"
+        ? adSetInsights.value.filter((row) => numeric(row.spend) > 0)
+        : [],
+      adSetError: adSetInsights.status === "rejected"
+        ? `Ad set performance could not be loaded. ${adSetInsights.reason instanceof MetaReportingError ? adSetInsights.reason.message : "Refresh to try again."}`
+        : null,
+      assetError: assets.status === "rejected"
+        ? `Asset performance could not be loaded. ${assets.reason instanceof MetaReportingError ? assets.reason.message : "Refresh to try again."}`
+        : null,
     },
   };
 }
