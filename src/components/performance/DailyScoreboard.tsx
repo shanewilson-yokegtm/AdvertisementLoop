@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { csvCell, type PerformanceData } from "@/lib/performance/model";
-import { activeScoreboard } from "@/lib/performance/scoreboard";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { csvCell, numeric, ratio, type Insight, type PerformanceData } from "@/lib/performance/model";
+import { activeScoreboard, score, type CampaignScore } from "@/lib/performance/scoreboard";
 import "./scoreboard.css";
 import ScoreboardTrend from "./ScoreboardTrend";
 
@@ -25,14 +25,141 @@ function download(name: string, rows: unknown[][]) {
   URL.revokeObjectURL(url);
 }
 
+function CampaignAdSets({
+  data,
+  campaign,
+  money,
+}: {
+  data: PerformanceData;
+  campaign: CampaignScore;
+  money: (value: number | null) => string;
+}) {
+  const [expandedSet, setExpandedSet] = useState("");
+  const report = data.scoreboard;
+  if (!report?.adSetTotals || report.adSetError) {
+    return (
+      <p className="score-asset-message" role="status">
+        {report?.adSetError || "Ad set performance is unavailable. Refresh to try again."}
+      </p>
+    );
+  }
+
+  function rankByCpl(rows: Insight[], id: "adset_id" | "ad_id") {
+    return rows.map((row) => ({ row, metrics: score(row, campaign.version, data) }))
+      .sort((a, b) => {
+        const aCpl = a.metrics.cpl ?? Infinity;
+        const bCpl = b.metrics.cpl ?? Infinity;
+        if (aCpl !== bCpl) return aCpl - bCpl;
+        return b.metrics.spend - a.metrics.spend || (a.row[id] ?? "").localeCompare(b.row[id] ?? "");
+      });
+  }
+
+  const adSets = rankByCpl(report.adSetTotals.filter((row) =>
+    row.campaign_id === campaign.id && row.adset_id && numeric(row.spend) > 0
+  ), "adset_id");
+  const expandedAds = expandedSet
+    ? rankByCpl(data.current.filter((row) =>
+        row.campaign_id === campaign.id && row.adset_id === expandedSet && row.ad_id
+      ), "ad_id")
+    : [];
+  const total = data.campaignTotals.find((row) => row.campaign_id === campaign.id);
+  const conversionLabel = campaign.version === "v3" ? "Meta fills"
+    : campaign.version === "v2" ? "ViewContent" : "Conversions";
+
+  function metricCells(row: Insight, metrics: ReturnType<typeof score>) {
+    const impressions = numeric(row.impressions);
+    const clicks = numeric(row.inline_link_clicks);
+    return (
+      <>
+        <td>{money(metrics.spend)}</td>
+        <td>{count(impressions)}</td>
+        <td>{count(clicks)}</td>
+        <td>{percent(ratio(clicks * 100, impressions))}</td>
+        <td>{money(ratio(metrics.spend, clicks))}</td>
+        <td>{count(metrics.conversions)}</td>
+        <td>{money(metrics.cpl)}</td>
+      </>
+    );
+  }
+
+  return (
+    <table className="score-assets" aria-label={`Ad set performance for ${campaign.name}`}>
+      <caption>{count(adSets.length)} ad {adSets.length === 1 ? "set" : "sets"} with spend</caption>
+      <thead>
+        <tr>
+          <th scope="col">Ad set</th>
+          <th scope="col">Spend ({data.account.currency})</th>
+          <th scope="col">Impressions</th>
+          <th scope="col">Link clicks</th>
+          <th scope="col">Link CTR</th>
+          <th scope="col">CPC</th>
+          <th scope="col">{conversionLabel}</th>
+          <th scope="col" aria-sort="ascending">{campaign.version === "v2" ? "Cost / ViewContent" : "CPL"} <span aria-hidden="true">↑</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {adSets.map(({ row, metrics }) => (
+          <Fragment key={row.adset_id}>
+            <tr className="score-adset-row">
+              <th scope="row">
+                <button
+                  type="button"
+                  className="score-name"
+                  aria-expanded={expandedSet === row.adset_id}
+                  onClick={() => setExpandedSet(expandedSet === row.adset_id ? "" : row.adset_id!)}
+                >
+                  <span aria-hidden="true" className="score-chevron" />
+                  {row.adset_name || row.adset_id}
+                </button>
+                <small>{row.adset_id}</small>
+              </th>
+              {metricCells(row, metrics)}
+            </tr>
+            {expandedSet === row.adset_id && (
+              report.assetError || !expandedAds.length ? (
+                <tr><td colSpan={8} className="score-asset-message" role="status">
+                  {report.assetError || "Meta returned no ads for this ad set in the selected dates."}
+                </td></tr>
+              ) : expandedAds.map(({ row: ad, metrics: adMetrics }) => (
+                <tr key={ad.ad_id} className="score-ad-row">
+                  <th scope="row">
+                    {ad.ad_name || ad.ad_id}
+                    <small>Ad {ad.ad_id}</small>
+                  </th>
+                  {metricCells(ad, adMetrics)}
+                </tr>
+              ))
+            )}
+          </Fragment>
+        ))}
+        {!adSets.length && (
+          <tr><td colSpan={8} className="score-empty">No ad sets with spend in this period.</td></tr>
+        )}
+      </tbody>
+      {total && (
+        <tfoot>
+          <tr>
+            <th scope="row">Campaign total</th>
+            {metricCells(total, campaign)}
+          </tr>
+        </tfoot>
+      )}
+    </table>
+  );
+}
+
 export default function DailyScoreboard({
   data,
   campaign,
   setCampaign,
+  expandedCampaign,
+  setExpandedCampaign,
 }: {
   data: PerformanceData;
   campaign: string;
   setCampaign: (id: string) => void;
+  expandedCampaign: string;
+  setExpandedCampaign: (id: string) => void;
 }) {
   const report = useMemo(() => activeScoreboard(data), [data]);
   const selectedCampaign = report.campaigns.some((c) => c.id === campaign)
@@ -172,7 +299,12 @@ export default function DailyScoreboard({
             <select
               aria-label="Scoreboard campaign scope"
               value={selectedCampaign}
-              onChange={(e) => setCampaign(e.target.value)}
+              onChange={(e) => {
+                const id = e.target.value;
+                setCampaign(id);
+                setExpandedCampaign(id);
+                if (id) setSearch("");
+              }}
             >
               <option value="">All campaigns</option>
               {report.campaigns.map((c) => (
@@ -214,32 +346,45 @@ export default function DailyScoreboard({
             </thead>
             <tbody>
               {filtered.map((c) => (
-                <tr key={c.id}>
-                  <th scope="row">
-                    <button
-                      className="score-name"
-                      onClick={() => setCampaign(c.id)}
-                    >
-                      {c.name}
-                    </button>
-                    <small>
-                      {c.id} · {c.status.replaceAll("_", " ")}
-                    </small>
-                    <span className={`score-event ${c.version}`}>
-                      {c.version === "unmapped"
-                        ? c.event
-                        : `${c.version.toUpperCase()} · ${c.event}`}
-                    </span>
-                  </th>
-                  <td className="score-spend-column">{money(c.spend)}</td>
-                  <td>{money(c.cpl)}</td>
-                  <td>{count(c.reach)}</td>
-                  <td>{percent(c.uniqueOutboundCtr)}</td>
-                  <td>
-                    {count(c.conversions)}
-                    <small>{c.event}</small>
-                  </td>
-                </tr>
+                <Fragment key={c.id}>
+                  <tr className="score-campaign-row">
+                    <th scope="row">
+                      <button
+                        className="score-name"
+                        type="button"
+                        aria-expanded={expandedCampaign === c.id}
+                        aria-controls={expandedCampaign === c.id ? `score-assets-${c.id}` : undefined}
+                        onClick={() => setExpandedCampaign(expandedCampaign === c.id ? "" : c.id)}
+                      >
+                        <span aria-hidden="true" className="score-chevron" />
+                        {c.name}
+                      </button>
+                      <small>
+                        {c.id} · {c.status.replaceAll("_", " ")}
+                      </small>
+                      <span className={`score-event ${c.version}`}>
+                        {c.version === "unmapped"
+                          ? c.event
+                          : `${c.version.toUpperCase()} · ${c.event}`}
+                      </span>
+                    </th>
+                    <td className="score-spend-column">{money(c.spend)}</td>
+                    <td>{money(c.cpl)}</td>
+                    <td>{count(c.reach)}</td>
+                    <td>{percent(c.uniqueOutboundCtr)}</td>
+                    <td>
+                      {count(c.conversions)}
+                      <small>{c.event}</small>
+                    </td>
+                  </tr>
+                  {expandedCampaign === c.id && (
+                    <tr id={`score-assets-${c.id}`}>
+                      <td className="score-assets-cell" colSpan={6}>
+                        <CampaignAdSets data={data} campaign={c} money={money} />
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
               ))}
               {!filtered.length ? (
                 <tr>

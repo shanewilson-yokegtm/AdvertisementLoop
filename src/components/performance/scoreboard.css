@@ -521,3 +521,65 @@
   color: var(--muted);
   opacity: 1;
 }
+
+.score-campaign-row .score-name,
+.score-adset-row .score-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.score-chevron {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(-45deg);
+}
+.score-name[aria-expanded="true"] .score-chevron {
+  transform: translateY(-4px) rotate(45deg);
+}
+.score-table td.score-assets-cell {
+  padding: 0;
+  background: var(--bg);
+}
+.score-assets {
+  width: 100%;
+  border-collapse: collapse;
+  border-inline-start: 3px solid var(--border);
+}
+.score-table .score-assets :is(th, td) {
+  padding: 10px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--hair);
+  text-align: right;
+}
+.score-table .score-assets th:first-child {
+  min-width: 180px;
+  max-width: 320px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.score-assets tfoot {
+  background: var(--subtle);
+  font-weight: 700;
+}
+.score-asset-message {
+  padding: 12px 20px;
+  text-align: left;
+  white-space: normal;
+}
+
+.score-assets caption {
+  padding: 10px 12px;
+  text-align: left;
+  font-weight: 600;
+}
+.score-adset-row .score-name {
+  font: inherit;
+}
+.score-table .score-assets .score-ad-row th {
+  padding-inline-start: 32px;
+  font-weight: normal;
+}
