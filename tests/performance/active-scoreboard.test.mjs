@@ -126,7 +126,7 @@ test("unmapped active conversions and a failed trend never become plausible zero
 });
 function provider(
   seen,
-  { failStatus = false, failTrend = false, empty = false } = {},
+  { failStatus = false, failTrend = false, failAssets = false, failAdSets = false, empty = false } = {},
 ) {
   return async (input) => {
     const url = new URL(input),
@@ -177,6 +177,29 @@ function provider(
     const ids = q.has("filtering")
       ? JSON.parse(q.get("filtering"))[0].value
       : null;
+    if (q.get("level") === "adset") {
+      if (failAdSets)
+        return Response.json({ error: { code: 4 } }, { status: 429 });
+      const setRow = (campaign, id, spend) => ({
+        ...row(campaign, range.since, range.until), adset_id: id, adset_name: id, spend,
+      });
+      if (q.has("after"))
+        return Response.json({ data: [setRow("2", "historical", "0.01")] });
+      return Response.json({
+        data: [setRow("3", "current", "40"), setRow("3", "zero", "0.00")],
+        paging: { next: "next", cursors: { after: "second-page" } },
+      });
+    }
+    if (q.get("level") === "ad") {
+      if (failAssets) return Response.json({ error: { code: 4 } }, { status: 429 });
+      return Response.json({
+        data: campaignInventory.filter(c => ids?.includes(c.id)).map(c => ({
+          ...row(c.id, range.since, range.until),
+          ad_id: `ad-${c.id}`, ad_name: "Motion", adset_name: c.name,
+          impressions: "251", inline_link_clicks: "5",
+        })),
+      });
+    }
     if (q.get("level") === "account")
       return Response.json({
         data: [
@@ -210,9 +233,9 @@ test("server queries weekly all-time history and the exact active set; lifetime 
   assert.equal(activeScoreboard(data).total.cpl, 50);
   const queries = seen.filter((u) => u.pathname.endsWith("/insights"));
   assert.ok(
-    queries.some((u) => u.searchParams.get("date_preset") === "maximum"),
+    queries.some((u) => u.searchParams.get("date_preset") === "maximum" && !u.searchParams.has("filtering")),
   );
-  for (const u of queries.filter((u) => u.searchParams.has("filtering")))
+  for (const u of queries.filter((u) => u.searchParams.has("filtering") && ["account", "campaign"].includes(u.searchParams.get("level"))))
     assert.deepEqual(JSON.parse(u.searchParams.get("filtering"))[0].value, [
       "1",
       "3",
@@ -223,8 +246,57 @@ test("server queries weekly all-time history and the exact active set; lifetime 
         u.searchParams.has("filtering") &&
         u.searchParams.get("time_increment") === "7",
     ).length,
-    3,
+    2,
   );
+  const sets = queries.filter((u) => u.searchParams.get("level") === "adset");
+  assert.equal(sets.length, 2);
+  for (const { searchParams: q } of sets) {
+    assert.deepEqual(JSON.parse(q.get("time_range")), { since: data.range.from, until: today });
+    assert.deepEqual(JSON.parse(q.get("filtering")), [{ field: "campaign.id", operator: "IN", value: ["1", "2", "3"] }]);
+    assert.equal(q.has("time_increment"), false);
+  }
+  assert.equal(data.scoreboard.adSetError, null);
+  assert.deepEqual(data.scoreboard.adSetTotals.map((r) => r.adset_id), ["current", "historical"]);
+  const assets = queries.find(u => u.searchParams.get("level") === "ad").searchParams;
+  assert.deepEqual(JSON.parse(assets.get("time_range")), { since: data.range.from, until: data.range.to });
+  assert.equal(assets.has("time_increment"), false);
+  assert.equal(assets.has("breakdowns"), false);
+  assert.equal(assets.get("action_report_time"), "impression");
+  assert.equal(assets.get("use_unified_attribution_setting"), "true");
+  const assetFields = assets.get("fields").split(",");
+  for (const field of ["campaign_id", "ad_id", "ad_name", "adset_name", "impressions", "spend", "inline_link_clicks", "actions", "conversions"])
+    assert.ok(assetFields.includes(field), field);
+  const campaignFields = queries.find(u => u.searchParams.get("level") === "campaign" && !u.searchParams.has("time_increment")).searchParams.get("fields").split(",");
+  assert.ok(campaignFields.includes("impressions") && campaignFields.includes("inline_link_clicks"));
+  assert.deepEqual(data.current.map(r => r.ad_id), ["ad-1", "ad-2", "ad-3"]);
+  assert.equal(data.scoreboard.assetError, null);
+});
+test("unavailable asset rows preserve the campaign totals and trend", async () => {
+  const data = await loadMetaScoreboard(config, { from: today, to: today }, false, provider([], { failAssets: true }));
+  assert.deepEqual(data.current, []);
+  assert.match(data.scoreboard.assetError, /reporting limit/);
+  assert.equal(data.scoreboard.adSetError, null);
+  assert.equal(data.scoreboard.adSetTotals.length, 2);
+  assert.equal(data.scoreboard.trendError, null);
+  assert.equal(activeScoreboard(data).total.spend, 300);
+});
+test("ad sets follow the requested custom window independently of asset and overview reads", async () => {
+  const range = { from: shiftDay(today, -27), to: shiftDay(today, -19) };
+  const seen = [];
+  const data = await loadMetaScoreboard(config, range, false, provider(seen));
+  const requests = seen.filter((u) => u.searchParams.get("level") === "adset");
+  assert.equal(requests.length, 2);
+  for (const { searchParams: q } of requests) {
+    assert.deepEqual(JSON.parse(q.get("time_range")), { since: range.from, until: range.to });
+    for (const field of ["campaign_id", "adset_id", "adset_name", "spend", "impressions", "inline_link_clicks", "actions", "conversions"])
+      assert.ok(q.get("fields").split(",").includes(field));
+  }
+  assert.deepEqual(data.scoreboard.adSetTotals.map((r) => r.adset_id), ["current", "historical"]);
+  const failed = await loadMetaScoreboard(config, range, false, provider([], { failAdSets: true }));
+  assert.match(failed.scoreboard.adSetError, /reporting limit/);
+  assert.equal(failed.scoreboard.assetError, null);
+  assert.equal(failed.current.length, 3);
+  assert.equal(activeScoreboard(failed).total.spend, 300);
 });
 test("today uses actual advertiser-timezone hourly spend, and trend errors preserve valid totals", async () => {
   const seen = [];
@@ -350,11 +422,10 @@ test("server derives aggregate membership from positive spend in the selected pe
     data.campaignTotals.some((r) => r.campaign_id === "4"),
     false,
   );
-  for (const url of seen.filter((u) => u.searchParams.has("filtering")))
-    assert.deepEqual(JSON.parse(url.searchParams.get("filtering"))[0].value, [
-      "1",
-      "3",
-    ]);
+  for (const url of seen.filter((u) => u.searchParams.has("filtering"))) {
+    const expected = ["ad", "adset"].includes(url.searchParams.get("level")) ? ["1", "2", "3"] : ["1", "3"];
+    assert.deepEqual(JSON.parse(url.searchParams.get("filtering"))[0].value, expected);
+  }
 });
 
 test("a period with no campaign spend gives an empty scoreboard and does not query unfiltered aggregate totals", async () => {

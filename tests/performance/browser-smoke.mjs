@@ -42,6 +42,90 @@ const campaigns = [
   { id: "104", name: "Trial ABO Broad", effective_status: "PAUSED" },
 ];
 const rate = (n) => [{ action_type: "outbound_click", value: String(n) }];
+const yokeFill = "offsite_conversion.fb_pixel_custom.YokeFormfill";
+const viewContent = "offsite_conversion.fb_pixel_view_content";
+const adSets = [
+  ["201", "103", "C07 Motion · New page"],
+  ["202", "103", "C07 Motion · Original page"],
+  ["203", "103", "C07 Motion · Nov 23 original"],
+  ["204", "103", "C07 Fields · Static Light"],
+  ["205", "103", "C07 Fields · Static"],
+  ["206", "103", "Output Video · Original"],
+  ["207", "103", "Frankenstack · Motion"],
+  ["208", "103", "Unlimited Enrichment · Nov 23 static"],
+  ["209", "103", "Busy to Prospect · Static"],
+  ["210", "103", "Credits Midmonth", "PAUSED"],
+  ["211", "103", "Reason to Talk", "PAUSED"],
+  ["212", "103", "Outbound Worked", "PAUSED"],
+  ["213", "103", "Unserved creative"],
+  ["214", "101", "Legacy creative"],
+  ["215", "102", "Prior experiment", "PAUSED"],
+  ["216", "104", "Trial audience", "PAUSED"],
+].map(([id, campaign_id, name, effective_status = "ACTIVE"]) => ({
+  id, campaign_id, name, effective_status,
+}));
+
+// Synthetic delivery ledger. Each entry belongs to one ad on one account-local day.
+const today = dateInZone();
+function delivery(daysAgo, set, ad, name, spend, impressions, clicks, events) {
+  const adset = adSets.find(row => row.id === set);
+  return { day: shiftDay(today, -daysAgo), campaign_id: adset.campaign_id,
+    adset_id: set, adset_name: adset.name, ad_id: ad, ad_name: name,
+    spend, impressions, clicks, events };
+}
+const ledger = [
+  delivery(1, "201", "301", "C07 Motion · Feed", 10, 50, 1, 1),
+  delivery(1, "201", "302", "C07 Motion · Vertical", 8, 40, 1, 1),
+  delivery(1, "201", "315", "C07 Motion · Square", 12, 60, 1, 0),
+  delivery(1, "202", "303", "C07 Motion · Original", 26, 130, 2, 1),
+  delivery(1, "203", "304", "C07 Motion · Nov 23", 24, 120, 1, 1),
+  delivery(1, "204", "305", "Fields · Light", 23, 115, 1, 0),
+  delivery(1, "205", "306", "Fields · Dark", 22, 110, 1, 0),
+  delivery(1, "206", "307", "Output Video", 21, 105, 1, 0),
+  delivery(1, "207", "308", "Frankenstack", 20, 100, 1, 0),
+  delivery(1, "208", "309", "Unlimited Enrichment", 19, 95, 0, 0),
+  delivery(1, "209", "310", "Busy to Prospect", 15, 75, 0, 0),
+  delivery(1, "213", "314", "Unserved creative", 0, 0, 0, 0),
+  delivery(0, "201", "301", "C07 Motion · Feed", 16, 85, 2, 1),
+  delivery(0, "204", "305", "Fields · Light", 11, 60, 0, 0),
+  delivery(0, "209", "310", "Busy to Prospect", 15, 84, 1, 0),
+  delivery(3, "210", "311", "Credits Midmonth", 22, 96, 3, 1),
+  delivery(17, "211", "312", "Reason to Talk", 14, 80, 1, 0),
+  delivery(48, "212", "313", "Outbound Worked", 32, 160, 4, 2),
+  delivery(1, "214", "401", "Legacy", 100, 300, 6, 2),
+  delivery(1, "215", "402", "Experiment", 50, 40, 0, 3),
+  delivery(3, "216", "403", "Trial", 5, 10, 0, 0),
+];
+
+function fixtureInsights(level, range, ids) {
+  const grouped = new Map();
+  for (const entry of ledger) {
+    if (entry.day < range.since || entry.day > range.until ||
+        (ids && !ids.includes(entry.campaign_id))) continue;
+    const key = level === "account" ? "account" : entry[level + "_id"];
+    const current = grouped.get(key) || { entry, spend: 0, impressions: 0, clicks: 0, events: 0 };
+    current.spend += entry.spend;
+    current.impressions += entry.impressions;
+    current.clicks += entry.clicks;
+    current.events += entry.events;
+    grouped.set(key, current);
+  }
+  return [...grouped.values()].map(({ entry, spend, impressions, clicks, events }) => {
+    const campaignIndex = campaigns.findIndex(c => c.id === entry.campaign_id);
+    const isV3 = entry.campaign_id === "103";
+    return {
+      ...(level !== "account" && { campaign_id: entry.campaign_id, campaign_name: campaigns[campaignIndex].name }),
+      ...(["adset", "ad"].includes(level) && { adset_id: entry.adset_id, adset_name: entry.adset_name }),
+      ...(level === "ad" && { ad_id: entry.ad_id, ad_name: entry.ad_name }),
+      date_start: range.since, date_stop: range.until,
+      spend: String(spend), impressions: String(impressions), inline_link_clicks: String(clicks),
+      reach: level === "account" ? "100" : ["80", "60", "90", "0"][campaignIndex],
+      unique_outbound_clicks_ctr: rate(level === "account" ? 1.5 : [2, 4, 1, 0][campaignIndex]),
+      actions: isV3 ? [] : [{ action_type: viewContent, value: String(events) }],
+      conversions: !isV3 || missingEvent ? [] : [{ action_type: yokeFill, value: String(events) }],
+    };
+  });
+}
 async function provider(input) {
   providerCalls++;
   const url = new URL(input),
@@ -58,71 +142,25 @@ async function provider(input) {
     return Response.json({ data: campaigns });
   if (url.pathname.endsWith("/adsets"))
     return Response.json({
-      data: missingEvent
-        ? []
-        : [
-            {
-              id: "201",
-              name: "V3 audience",
-              campaign_id: "103",
-              promoted_object: {
-                custom_event_type: "OTHER",
-                custom_event_str: "YokeFormfill",
-              },
-            },
-          ],
+      data: adSets.map(set => ({
+        ...set,
+        promoted_object: set.campaign_id === "103" && !missingEvent
+          ? { custom_event_type: "OTHER", custom_event_str: "YokeFormfill" } : {},
+      })),
     });
   if (!url.pathname.endsWith("/insights")) return Response.json({ data: [] });
-  const today = dateInZone();
-  if (q.has("date_preset"))
-    return Response.json({
-      data: [
-        { date_start: shiftDay(today, -48), date_stop: today, spend: "350" },
-      ],
-    });
+  if (q.has("date_preset")) {
+    const since = ledger.map(row => row.day).sort()[0];
+    return Response.json({ data: fixtureInsights("account", { since, until: today }) });
+  }
   const range = JSON.parse(q.get("time_range"));
   const ids = q.has("filtering")
     ? JSON.parse(q.get("filtering"))[0].value
     : null;
-  const rows = campaigns
-    .map((c, i) => ({
-      campaign_id: c.id,
-      campaign_name: c.name,
-      date_start: range.since,
-      date_stop: range.until,
-      spend:
-        i === 3
-          ? range.since === range.until
-            ? "0.00"
-            : "5"
-          : ["100", "50", "200"][i],
-      reach: ["80", "60", "90", "0"][i],
-      unique_outbound_clicks_ctr: rate([2, 4, 1, 0][i]),
-      actions: [
-        {
-          action_type: "offsite_conversion.fb_pixel_view_content",
-          value: ["2", "3", "999", "0"][i],
-        },
-        { action_type: "offsite_conversion.fb_pixel_custom", value: "888" },
-      ],
-      conversions: missingEvent
-        ? []
-        : [
-            {
-              action_type: "offsite_conversion.fb_pixel_custom.YokeFormfill",
-              value: i === 2 ? "4" : "0",
-            },
-          ],
-    }))
-    .filter((c) => !ids || ids.includes(c.campaign_id));
-  const account = {
-    date_start: range.since,
-    date_stop: range.until,
-    spend: String(rows.reduce((n, r) => n + Number(r.spend), 0)),
-    reach: "100",
-    unique_outbound_clicks_ctr: rate(1.5),
-  };
+  const level = q.get("level");
   if (q.has("breakdowns")) {
+    const [account] = fixtureInsights("account", range, ids);
+    if (!account) return Response.json({ data: [] });
     const hour = Number(
       new Intl.DateTimeFormat("en-CA", {
         timeZone: "America/Vancouver",
@@ -148,41 +186,15 @@ async function provider(input) {
   if (q.has("time_increment")) {
     const step = Number(q.get("time_increment")),
       n = Math.ceil(dayCount({ from: range.since, to: range.until }) / step);
-    const weights = Array.from(
-        { length: n },
-        (_, i) => [0.5, 0.8, 0.9, 1.1, 0.7, 1.3, 1.7][i % 7],
-      ),
-      sum = weights.reduce((n, x) => n + x, 0);
     return Response.json({
-      data: weights.flatMap((w, i) => {
-        const from = shiftDay(range.since, i * step),
-          to = [shiftDay(from, step - 1), range.until].sort()[0];
-        if (q.get("level") === "account")
-          return [
-            {
-              ...account,
-              date_start: from,
-              date_stop: to,
-              spend: String((Number(account.spend) * w) / sum),
-              reach: String(40 + (i % 7) * 5),
-              unique_outbound_clicks_ctr: rate(0.8 + (i % 7) * 0.2),
-            },
-          ];
-        return rows.map((r) => ({
-          ...r,
-          date_start: from,
-          date_stop: to,
-          spend: String((Number(r.spend) * w) / sum),
-          reach: String(20 + (i % 7) * 3),
-          actions: i === n - 1 ? r.actions : [],
-          conversions: i === n - 1 ? r.conversions : [],
-        }));
-      }),
+      data: Array.from({ length: n }, (_, i) => {
+        const since = shiftDay(range.since, i * step);
+        const until = [shiftDay(since, step - 1), range.until].sort()[0];
+        return fixtureInsights(level, { since, until }, ids);
+      }).flat(),
     });
   }
-  return Response.json({
-    data: q.get("level") === "account" ? [account] : rows,
-  });
+  return Response.json({ data: fixtureInsights(level, range, ids) });
 }
 process.env.META_ACCESS_TOKEN = "fixture-only-secret";
 process.env.META_AD_ACCOUNT_ID = "123";
@@ -286,7 +298,7 @@ try {
     "Conversions",
   ]);
   assert.match(
-    await table.locator("tbody tr").first().innerText(),
+    await table.locator("tr.score-campaign-row").first().innerText(),
     /v3_WorkCost[\s\S]*\$200\.00[\s\S]*\$50\.00/,
   );
   const cards = page.getByRole("region", { name: "Aggregate scoreboard" });
@@ -330,7 +342,7 @@ try {
   );
   checks.push("Campaign CSV preserves Spend-first order and reporting context");
   assert.doesNotMatch(csv, /Trial ABO Broad/);
-  assert.equal(await table.locator("tbody tr").count(), 3);
+  assert.equal(await table.locator("tr.score-campaign-row").count(), 3);
   assert.equal(
     await page
       .getByLabel("Scoreboard campaign scope")
@@ -341,9 +353,60 @@ try {
   checks.push(
     "Zero-spend campaigns are absent from the selected-period table, campaign selector and CSV",
   );
+  const campaignButton = table.getByRole("button", { name: /v3_WorkCost/ });
+  await campaignButton.press("Enter");
+  const adSetsTable = table.getByRole("table", { name: /Ad set performance for .*v3_WorkCost/i });
+  const summaries = adSetsTable.locator("tr.score-adset-row");
+  await adSetsTable.waitFor();
+  assert.equal(await campaignButton.getAttribute("aria-expanded"), "true");
+  assert.equal(await table.locator("tr.score-campaign-row").count(), 3);
+  assert.equal(await summaries.count(), 9);
+  assert.deepEqual(await summaries.locator("td:last-child").allTextContents(),
+    ["$15.00", "$24.00", "$26.00", "—", "—", "—", "—", "—", "—"]);
+  assert.doesNotMatch(await adSetsTable.innerText(), /Unserved creative|Credits Midmonth/);
+  const newPage = summaries.filter({ hasText: "C07 Motion · New page" });
+  assert.match(await newPage.innerText(), /\$30\.00[\s\S]*150[\s\S]*3[\s\S]*2\.00%[\s\S]*\$10\.00[\s\S]*2[\s\S]*\$15\.00/);
+  await newPage.getByRole("button").press("Enter");
+  const ads = adSetsTable.locator("tr.score-ad-row");
+  assert.equal(await ads.count(), 3);
+  assert.deepEqual(await ads.locator("td:last-child").allTextContents(), ["$8.00", "$10.00", "—"]);
+  checks.push("Ad set and ad rows rank by numeric CPL, with zero-result rows last");
+  const adNames = await ads.locator("th").allInnerTexts();
+  assert.ok(adNames.some(name => name.includes("C07 Motion · Feed")));
+  assert.ok(adNames.some(name => name.includes("C07 Motion · Vertical")));
+  assert.match(await adSetsTable.locator("tfoot").innerText(),
+    /\$200\.00[\s\S]*1,000[\s\S]*10[\s\S]*1\.00%[\s\S]*\$20\.00[\s\S]*4[\s\S]*\$50\.00/);
+
+  // Leave the campaign expanded in the unfiltered list when switching dates.
+  for (const [preset, size] of [["Today", 3], ["7 days", 10], ["30 days", 11],
+      ["90 days", 12], ["All time", 12], ["Month to date", null]]) {
+    await page.getByRole("button", { name: preset, exact: true }).click();
+    await adSetsTable.waitFor();
+    const since = await page.getByLabel("Start date").inputValue();
+    const until = await page.getByLabel("End date").inputValue();
+    const expected = fixtureInsights("adset", { since, until }, ["103"])
+      .filter(row => Number(row.spend) > 0).map(row => row.adset_name).sort();
+    if (size !== null) assert.equal(expected.length, size);
+    const names = await summaries.getByRole("button").allTextContents();
+    assert.deepEqual(names.map(name => name.trim()).sort(), expected);
+  }
+  const pausedDay = shiftDay(today, -3);
+  await page.getByLabel("Start date").fill(pausedDay);
+  await page.getByLabel("End date").fill(pausedDay);
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await adSetsTable.waitFor();
+  assert.equal(await summaries.count(), 1);
+  assert.match(await summaries.innerText(), /Credits Midmonth/);
+  await page.getByRole("button", { name: "Yesterday", exact: true }).click();
+  await adSetsTable.waitFor();
+  assert.equal(await summaries.count(), 9);
+  await campaignButton.press("Space");
+  assert.equal(await adSetsTable.count(), 0);
   await page.getByLabel("Scoreboard campaign scope").selectOption("103");
+  await adSetsTable.waitFor();
+  checks.push("All date presets and custom dates recalculate the complete spending ad-set list, including historical paused sets; multi-ad drilldown and campaign totals reconcile");
   await table.waitFor();
-  assert.equal(await table.locator("tbody tr").count(), 1);
+  assert.equal(await table.locator("tr.score-campaign-row").count(), 1);
   assert.match(await cards.locator("article").first().innerText(), /\$300\.00/);
   assert.match(await cards.locator("article").nth(2).innerText(), /100/);
   checks.push(
@@ -368,14 +431,14 @@ try {
     1,
   );
   await page.getByLabel("Scoreboard campaign scope").selectOption("104");
-  assert.equal(await table.locator("tbody tr").count(), 1);
+  assert.equal(await table.locator("tr.score-campaign-row").count(), 1);
   await page.getByRole("button", { name: "Yesterday", exact: true }).click();
   await table.waitFor();
   assert.equal(
     await page.getByLabel("Scoreboard campaign scope").inputValue(),
     "",
   );
-  assert.equal(await table.locator("tbody tr").count(), 3);
+  assert.equal(await table.locator("tr.score-campaign-row").count(), 3);
   assert.doesNotMatch(await table.innerText(), /Trial ABO Broad/);
   await page.getByRole("button", { name: "7 days", exact: true }).click();
   await page
