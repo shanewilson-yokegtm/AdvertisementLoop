@@ -28,7 +28,8 @@ export type PerformanceData = {
     activeCampaignIds: string[]; activeTotal: Insight | null;
     accountSeries: Insight[]; campaignSeries: Insight[];
     granularity: 'hour' | 'day' | 'week'; allTime: boolean;
-    currentHour: number; trendError: string | null;
+    currentHour: number; trendError: string | null; assetError?: string | null;
+    adSetTotals?: Insight[]; adSetError?: string | null;
   };
   yokeFormFill?: { id: string; name: string; actionType: string; metric: 'actions' | 'conversions'; source: 'configured' | 'meta_name' | 'meta_event' } | null;
 };
