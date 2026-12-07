@@ -10,6 +10,7 @@ import { useApp } from '@/components/Shell';
 import Share from '@/components/Share';
 import { approvalBlock, assetVersionPath } from '@/lib/creative-loop';
 import { readReviewQueue, nextReviewPath, reviewLibraryPath } from '@/lib/review-queue';
+import { libraryReturnPath } from '@/lib/library-review';
 import { useRecorder, saveVoiceComment, RecordControl } from '@/components/VoiceNote';
 import ProcessFeedback, { activeProcessing, type Processing } from '@/components/Process';
 import FeedbackThread, { PreviousRuns } from '@/components/FeedbackThread';
@@ -36,6 +37,7 @@ function AssetDetail({ id }: { id: string }) {
   const [cmt, setCmt] = useState(''); const [atHead, setAtHead] = useState(false);
   const a = assets.rows[0]; const vs = versions.rows; const latest = vs[vs.length - 1];
   const requested = params.get('v'); const selectedId = requested ?? sel;
+  const renditionFolders = useRows<{ package_id: string }>('creative_package_renditions', { filter: ['version_id', selectedId || ''] });
   useEffect(() => { setCmt(''); setAtHead(false); setShare(false); }, [selectedId]);
   // Freeze the initial selection. Realtime updates must never change the version being reviewed.
   useEffect(() => { if (versions.ready && latest && !sel) setSel(latest.id); }, [versions.ready, latest?.id, sel]);
@@ -55,11 +57,15 @@ function AssetDetail({ id }: { id: string }) {
   const queueMode = params.get('review') === '1';
   const [advanceFailed, setAdvanceFailed] = useState(false);
   const [queueReturnPath, setQueueReturnPath] = useState(reviewLibraryPath());
+  const returnPath = libraryReturnPath(params.get('library'));
+  useEffect(() => {
+    if (comments.ready && v && window.location.hash === '#fpH') document.getElementById('fpH')?.focus();
+  }, [comments.ready, v?.id]);
   useEffect(() => { if (queueMode) setQueueReturnPath(readReviewQueue()?.returnPath || reviewLibraryPath()); }, [id, queueMode]);
   useEffect(() => { setAdvanceFailed(false); }, [selectedId]);
   const selectVersion = (versionId: string) => {
     setCmt(''); setAtHead(false); setShare(false);
-    router.replace(assetVersionPath(id, versionId) + (queueMode ? '&review=1' : ''), { scroll: false });
+    router.replace(assetVersionPath(id, versionId) + (queueMode ? '&review=1' : params.has('library') ? '&library=' + encodeURIComponent(returnPath) : ''), { scroll: false });
   };
   if (!assets.ready || !versions.ready || (latest && selectedId === null)) return <div className="empty"><span className="muted">Loading</span></div>;
   if (!a || !v) return <div className="empty"><h2>{requested !== null ? 'Version not found' : 'Not found'}</h2><Link className="btn" href="/">Back to Library</Link></div>;
@@ -67,6 +73,8 @@ function AssetDetail({ id }: { id: string }) {
   const approved = rev?.status === 'approved' || approvedHere.includes(v.id);
   const existingFolder = (folderStates.rows || []).find(p => p.state !== 'concept' && (folderMemberships.rows || []).some(m => m.package_id === p.id));
   const existingFolderUrl = existingFolder ? `/?q=${encodeURIComponent(existingFolder.name)}#concept-${encodeURIComponent(existingFolder.id)}` : null;
+  const productionFolder = (folderStates.rows || []).find(p => p.state === 'production' && renditionFolders.rows?.some(r => r.package_id === p.id));
+  const productionFolderUrl = productionFolder ? `/?view=all&date=all&folder=${encodeURIComponent(productionFolder.id)}#concept-${encodeURIComponent(productionFolder.id)}` : null;
   const blockedApproval = approvalBlock(v);
   const src = v.source || {};
   const manage = canManage(member, a); const ownerName = who(a.owner_id, a.legacy_creator);
@@ -153,7 +161,7 @@ function AssetDetail({ id }: { id: string }) {
 
       <div className="side">
         <div className="titleblock">
-          <Link href={queueMode ? queueReturnPath : '/'} className="back">← {queueMode ? 'Needs review' : 'Library'}</Link>
+          <Link href={queueMode ? queueReturnPath : returnPath} className="back">← {queueMode ? 'Needs review' : 'Library'}</Link>
           <h1>{a.concept_name.trim()}</h1>
           <div className="meta">{ownerName} · {KIND_LABEL[a.kind]} · {frameLabel(v, a.format)}{v.duration_sec ? ' · ' + fmtSec(v.duration_sec) : ''}</div>
           <div className="statusline">{renderChip(v) || statusChip(approved ? 'approved' : rev?.status || 'pending')}
@@ -167,10 +175,12 @@ function AssetDetail({ id }: { id: string }) {
         {/* Row 1 decides: process feedback into the next version, approve or reject the ad. Row 2 moves it. */}
         <div className="actions" role="group" aria-label="Decide">
           {manage ? <ProcessFeedback a={a} vs={vs} comments={comments.rows} proc={proc} reload={() => { procs.reload(); comments.reload(); versions.reload(); }} toast={toast} me={member?.user_id} who={who} /> : null}
-          {can(member, 'approver') ? <button className="btn" disabled={busy || !folderMemberships.ready || !folderStates.ready || !!blockedApproval || approved} title={blockedApproval || 'Approve this exact version'} onClick={() => review('approved')}>{approved ? `v${v.version} approved` : `Approve v${v.version}`}</button> : null}
+          {can(member, 'approver') ? productionFolderUrl
+            ? <Link className="btn primary" href={productionFolderUrl}>Review campaign folder</Link>
+            : <button className="btn" disabled={busy || !folderMemberships.ready || !folderStates.ready || !renditionFolders.ready || !!blockedApproval || approved} title={blockedApproval || 'Approve this exact version'} onClick={() => review('approved')}>{approved ? `v${v.version} approved` : `Approve v${v.version}`}</button> : null}
           {manage && !a.archived ? <button className="btn quiet-danger" disabled={busy} title="Moves it to Rejected and archived. You can restore it later." onClick={reject}>Reject ad</button> : null}
         </div>
-        {approved && can(member, 'approver') && !a.archived ? existingFolderUrl ? <Link className="btn small folder-from-asset" href={existingFolderUrl}>View campaign folder</Link> : <button type="button" className="btn small folder-from-asset" onClick={() => setFolderPrompt({ asset: a, version: v })}>Create campaign folder</button> : null}
+        {approved && !productionFolderUrl && can(member, 'approver') && !a.archived ? existingFolderUrl ? <Link className="btn small folder-from-asset" href={existingFolderUrl}>View campaign folder</Link> : <button type="button" className="btn small folder-from-asset" onClick={() => setFolderPrompt({ asset: a, version: v })}>Create campaign folder</button> : null}
         <div className="actions" role="group" aria-label="Share and download">
           <button className="btn" onClick={() => setShare(true)}>Share</button>
           {v.file_path ? <button className="btn" onClick={download}>Download</button> : null}
