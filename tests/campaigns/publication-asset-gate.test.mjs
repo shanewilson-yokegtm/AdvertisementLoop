@@ -54,7 +54,7 @@ test('the API cannot accept a client supplied successful inspection or approve a
     const p = (await env.client.rpc('create_creative_package',{p_name:'Incomplete',p_kind:'static',p_actor:creator.user_id})).data;
     await env.client.rpc('set_creative_concept',{p_id:p.id,p_version:'fixture_work_feed45_v1',p_actor:creator.user_id});
     await handleCreativePackages(env.client, admin, 'POST', [p.id, 'approve-concept'], {});
-    await assert.rejects(handleCreativePackages(env.client, admin, 'POST', [p.id, 'approve'], { inspected: true }));
-    await assert.rejects(handleCreativePackages(env.client, admin, 'POST', [p.id, 'approve'], {}), /all be generated/);
+    await assert.rejects(handleCreativePackages(env.client, admin, 'POST', [p.id, 'approve'], { inspected: true }), { status: 400, code: 'invalid' });
+    await assert.rejects(handleCreativePackages(env.client, admin, 'POST', [p.id, 'approve'], {}), { status: 409, code: 'folder_incomplete' });
   } finally { await env.db.close(); }
 });
