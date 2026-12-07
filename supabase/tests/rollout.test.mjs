@@ -40,7 +40,7 @@ async function mount(Component) {
   root = createRoot(document.getElementById('root'));
   await act(async () => root.render(React.createElement(Component)));
 }
-async function finish() { await act(async () => root?.unmount()); sessionStorage.clear(); }
+async function finish() { await act(async () => root?.unmount()); sessionStorage.clear(); window.history.replaceState(null, '', '/'); }
 const button = text => [...document.querySelectorAll('button')].find(b => b.textContent === text);
 const buttonStarting = text => [...document.querySelectorAll('button')].find(b => b.textContent.startsWith(text));
 const v1 = { id: 'asset_v1', asset_id: 'asset', version: 1, file_path: 'one.png', poster_path: null, render: { state: 'ready' }, content_type: 'image/png', qa: [], copy: {}, source: {} };
@@ -588,7 +588,8 @@ test('Higgsfield form: 9 s default, 4-12 s, 720p, sound toggle, one request per 
 });
 
 test('Library: explicit folder members stay inside their folder; unrelated same-title assets stay separate', async () => {
-  const mk = (id, name, format, owner, status, archived = false) => ({ a: { id, concept_name: name, kind: 'motion', format, archived, owner_id: owner }, v: { id: id + '_v2', asset_id: id, version: 2, file_path: id + '/v2.mp4', poster_path: null, content_type: 'video/mp4', created_at: '2026-10-29T10:00:00Z' }, status });
+  window.history.replaceState(null, '', '/?view=all&date=all');
+  const mk = (id, name, format, owner, status, archived = false) => ({ a: { id, concept_name: name, kind: 'motion', format, archived, owner_id: owner }, v: { ...v1, id: id + '_v2', asset_id: id, version: 2, file_path: id + '/v2.mp4', poster_path: null, content_type: 'video/mp4', created_at: '2026-10-29T10:00:00Z' }, status });
   // Same title, different owners, and same owner twice: all independent ads.
   const list = [mk('a0', 'Clay: Credit math', 'square', 'shane', 'approved'), mk('a1', 'Clay: Credit math', 'feed45', 'shane', 'approved'), mk('a2', 'Clay: Credit math', 'vertical', 'shane', 'approved'),
     mk('b1', 'Clay: Credit math', 'vertical', 'teng', 'changes'), mk('b2', 'Other', 'feed45', 'teng', null), mk('c1', 'Old one', 'square', 'shane', null, true)];
@@ -609,12 +610,16 @@ test('Library: explicit folder members stay inside their folder; unrelated same-
   }).default;
   await mount(Page);
   const cards = () => [...document.querySelectorAll('section[aria-label="Individual submissions"] .card')];
-  const hrefs = () => cards().map(c => c.querySelector('a').getAttribute('href')).sort();
+  const hrefs = () => cards().map(c => {
+    const url = new URL(c.querySelector('a').href);
+    url.searchParams.delete('library');
+    return url.pathname + url.search + url.hash;
+  }).sort();
   assert.deepEqual(hrefs(), ['/a/b1', '/a/b2'], 'explicit members occur once inside their folder; matching titles do not imply membership');
-  assert.match(cards().find(c => c.querySelector('a').getAttribute('href') === '/a/b1').querySelector('.sub').textContent, /Teng · 9:16/, 'owner and format on each card');
+  assert.match(cards().find(c => c.querySelector('a').pathname === '/a/b1').querySelector('.sub').textContent, /Teng · 9:16/, 'owner and format on each card');
   const pick = label => [...document.querySelectorAll('[role=radio]')].find(b => b.textContent.startsWith(label));
   const views = [...document.querySelectorAll('[role=radiogroup][aria-label="Show"] [role=radio]')].map(b => b.textContent);
-  assert.deepEqual(views, ['All4', 'Needs review1', 'Feedback for you0', 'Approved1'], 'Approved counts complete folders, not individual approved files');
+  assert.deepEqual(views, ['Needs review1', 'Feedback for you0', 'Approved1', 'All4'], 'Approved counts complete folders, not individual approved files');
   await act(async () => pick('Needs review').click());
   assert.deepEqual(hrefs(), ['/a/b2?v=b2_v2&review=1'], 'only live pending versions enter the review queue');
   await act(async()=>cards()[0].querySelector('a').dispatchEvent(new window.MouseEvent('click',{bubbles:true,cancelable:true})));
@@ -630,7 +635,7 @@ test('Library: explicit folder members stay inside their folder; unrelated same-
   await act(async () => pick('Feedback for you').click());
   assert.deepEqual(hrefs(), [], 'nothing waiting on Shane personally');
   await act(async () => pick('Everyone’s').click());
-  assert.deepEqual(hrefs(), ['/a/b1'], 'only the asset with feedback, not its same-title neighbours');
+  assert.deepEqual(hrefs(), ['/a/b1#fpH'], 'only the asset with feedback, with a direct link to the thread');
   assert.equal(document.querySelector('.count').textContent, '2');
   await act(async () => pick('All').click());
   assert.ok(!pick('Everyone’s'), 'scope control only in the feedback view');
@@ -640,7 +645,8 @@ test('Library: explicit folder members stay inside their folder; unrelated same-
   await finish();
 });
 
-test('Library: concept review shows one pinned preview, defers export requirements, and keeps grouped reviews reachable', async () => {
+test('Library: concept review shows the pinned preview and moves incomplete exports out of the queue', async () => {
+  window.history.replaceState(null, '', '/?view=all&date=all');
   const previewAsset = { ...asset, id: 'preview', concept_name: 'Setup', latest_version: 2, format: 'feed45', archived: false };
   const sibling = { ...asset, id: 'square', concept_name: 'Setup square', format: 'square', archived: false };
   const unrelated = { ...asset, id: 'other', concept_name: 'Setup', owner_id: 'teng', archived: false };
@@ -682,13 +688,8 @@ test('Library: concept review shows one pinned preview, defers export requiremen
   assert.equal(new URL(productionLaunch.getAttribute('href')).searchParams.has('title'), false, 'no undocumented URL title parameter');
   const pick = label => [...document.querySelectorAll('[role=radio]')].find(b => b.textContent.startsWith(label));
   await act(async () => pick('Needs review').click());
-  const groupedReview = [...document.querySelectorAll('.folder-file a')].find(a => a.getAttribute('href') === '/a/square?v=square_v1&review=1');
-  assert.ok(groupedReview, 'pending grouped versions remain reviewable inside their folder');
-  await act(async () => groupedReview.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true })));
-  const queue = source('src/lib/review-queue.ts').readReviewQueue();
-  assert.ok(queue.items.some(r => r.assetId === 'square' && r.versionId === 'square_v1'));
-  assert.ok(queue.items.some(r => r.assetId === 'preview' && r.versionId === 'preview_v2'));
-  assert.ok(!queue.items.some(r => r.versionId === 'preview_v1'), 'review queue uses current pending versions');
+  assert.equal(document.querySelectorAll('.concept-card').length, 0, 'a partial package does not appear in the approval queue');
+  assert.equal(document.querySelectorAll('section[aria-label="Individual submissions"] .card').length, 1, 'pending grouped renditions cannot leak into standalone review');
   await act(async () => pick('Feedback for you').click());
   assert.equal(document.querySelectorAll('.concept-card').length, 1, 'feedback reaches the containing folder');
   assert.equal(document.querySelectorAll('section[aria-label="Individual submissions"] .card').length, 0);
@@ -697,6 +698,7 @@ test('Library: concept review shows one pinned preview, defers export requiremen
 });
 
 test('Library: an empty legacy folder cannot be approved and new submissions require a preview', async () => {
+  window.history.replaceState(null, '', '/?view=all&date=all');
   const writes = [];
   const rows = { assets: [asset], versions: [v1], reviews: [], creative_package_assets: [{ package_id: 'with_membership', asset_id: asset.id }], creative_package_renditions: [],
     creative_package_readiness: ['empty', 'empty2', 'empty3', 'empty4', 'with_membership'].map(id => ({ id, name: id === 'with_membership' ? 'Legacy with linked asset' : 'Legacy empty', owner_id: 'shane', kind: 'static', state: 'concept', ready: false, blockers: [], concept_version_id: null })) };
@@ -746,7 +748,7 @@ test('Library: checking saved files verifies the exact folder without approving 
     '@/components/Media': { Thumb: () => null }, '@/components/Chips': { statusChip: () => null, renderChip: () => null },
   }).default;
   const props = { packages: [folder], renditions: Object.keys(formats).map(format => ({ package_id: folder.id, format, version_id: format + '_v1' })), memberships: [], assets, versions,
-    reviews: [], member: { user_id: 'shane', role: 'admin' }, approvedOnly: false, view: 'all', pendingFor: () => 0, onReview: () => {}, onSaved: async () => { refreshes++; folder.blockers = []; } };
+    reviews: [], member: { user_id: 'shane', role: 'admin' }, view: 'all', pendingFor: () => 0, reviewFolders: new Set(), returnPath: '/', onSaved: async () => { refreshes++; folder.blockers = []; } };
   globalThis.fetch = async (url, init) => {
     requests.push({ url, method: init.method, body: JSON.parse(init.body) });
     return { ok: !fail, json: async () => fail ? { message: 'Saved checksum does not match' } : { folder, inspectedVersionIds: versions.map(v => v.id), recoveredVersionIds: versions.map(v => v.id) } };
@@ -756,7 +758,7 @@ test('Library: checking saved files verifies the exact folder without approving 
     const manage = document.querySelector('.folder-manage');
     assert.ok(manage && !manage.open, 'technical repair is secondary to review');
     await act(async () => { manage.open = true; });
-    assert.equal(button('Inspect and approve complete folder').disabled, true);
+    assert.equal(button('Review 4 assets'), undefined, 'blocked folders can be repaired before review');
     await act(async () => button('Check saved files').click());
     assert.match(document.querySelector('[role=alert]').textContent, /Saved checksum does not match/);
     assert.equal(refreshes, 0);
@@ -767,7 +769,7 @@ test('Library: checking saved files verifies the exact folder without approving 
     assert.match(manage.textContent, /Saved files verified\. Folder approval is unchanged\./);
     assert.equal(refreshes, 1);
     assert.equal(folder.approved_at, null);
-    assert.equal(button('Inspect and approve complete folder').disabled, false, 'final business approval remains a separate action');
+    assert.equal(button('Approve all 4 assets'), undefined, 'file inspection alone does not start approval');
     await finish();
     for (const [actor, expected] of [[{ user_id: 'shane', role: 'creator' }, true], [{ user_id: 'reviewer', role: 'approver' }, true], [{ user_id: 'other', role: 'creator' }, false]]) {
       await mount(() => React.createElement(Folders, { ...props, member: actor }));
@@ -778,6 +780,7 @@ test('Library: checking saved files verifies the exact folder without approving 
 });
 
 test('Library: removing a folder hides only the folder and restore preserves file reviews', async () => {
+  window.history.replaceState(null, '', '/?view=all&date=all');
   const realFetch = globalThis.fetch; const requests = [];
   const folder = { id: 'archive_folder', name: 'Reviewed files', owner_id: 'shane', kind: 'static', state: 'production', ready: false, concept_version_id: v1.id, blockers: [], approved_at: null, archived_at: null };
   const rows = { assets: [{ ...asset, archived: false }], versions: [v1], reviews: [{ version_id: v1.id, status: 'approved' }], creative_package_readiness: [folder],
@@ -798,7 +801,7 @@ test('Library: removing a folder hides only the folder and restore preserves fil
   };
   try {
     await mount(Page);
-    assert.match(document.querySelector('.concept-card').textContent, /3\/4 renditions attached.*Prepare remaining sizes/);
+    assert.match(document.querySelector('.concept-card').textContent, /3\/4 assets attached.*Prepare remaining sizes/);
     assert.equal(buttonStarting('Approved').textContent, 'Approved0', 'reviewed files do not imply folder approval');
     const manage = document.querySelector('.folder-manage');
     await act(async () => { manage.open = true; });
@@ -835,6 +838,92 @@ test('Library: members see no admin scope control', async () => {
   assert.match(document.body.textContent, /No ads yet/);
   assert.equal([...document.querySelectorAll('a')].filter(a => a.textContent === 'Create an ad').length, 1, 'one Create call to action');
   await finish(); member = { user_id: 'shane', role: 'admin' };
+});
+
+test('Library: this week shows complete folders and recent feedback, with one-click folder approval', async () => {
+  window.history.replaceState(null, '', '/');
+  const now = new Date().toISOString();
+  const old = '2025-10-29T10:00:00Z';
+  const formats = { square: { w: 1080, h: 1080 }, feed45: { w: 1080, h: 1350 }, vertical: { w: 1080, h: 1920 } };
+  const slots = ['square', 'feed45', 'vertical', 'reels'];
+  const rows = { assets: [], versions: [], reviews: [], creative_package_readiness: [], creative_package_assets: [], creative_package_renditions: [] };
+  for (const [id, name, count] of [['current', 'A new folder', 4], ['next', 'B new folder', 4], ['partial', 'Incomplete folder', 3]]) {
+    rows.creative_package_readiness.push({ id, name, owner_id: 'shane', kind: 'static', state: 'production', created_at: old,
+      updated_at: now, blockers: ['square: review approval required', ...(count===3 ? ['reels: missing asset'] : [])], ready: false });
+    for (const format of slots.slice(0,count)) {
+      const assetId = id + '-' + format;
+      const versionId = assetId + '_v1';
+      rows.assets.push({ ...asset, id: assetId, archived: false, format, created_at: old });
+      rows.versions.push({ ...v1, id: versionId, asset_id: assetId, created_at: now, file_path: assetId + '/file.png' });
+      rows.creative_package_renditions.push({ package_id: id, format, version_id: versionId });
+    }
+  }
+  for (const [id, created_at, state] of [['past','2025-11-01T13:00:00Z','ready'],['failed',now,'failed']]) {
+    rows.assets.push({ ...asset, id, archived: false, concept_name: id, created_at });
+    rows.versions.push({ ...v1, id: id+'_v1', asset_id:id, created_at, render:{state} });
+  }
+  let Page;
+  Page = source('src/app/page.tsx', {
+    'next/link': { __esModule: true, default: p => React.createElement('a', p, p.children) },
+    '@/lib/data': { useRows: t => ({ rows: rows[t] || [], ready: true, reload: async () => root.render(React.createElement(Page)) }),
+      useSigned: () => ({}), useMembers: () => () => 'Shane', can: () => true, FORMATS: formats, frameLabel: (_v,f) => f,
+      useInbox: () => ({ rows: [{ asset_id: 'past', pending: 1, latest_feedback_at: now }] }) },
+    '@/lib/supabase/browser': { sb: () => ({}) },
+    '@/components/Media': { Thumb: () => null, Player: ({v}) => React.createElement('div', { 'data-version':v.id }) },
+    '@/components/Shell': { useApp: () => ({ member }) },
+    '@/components/Upload': { __esModule: true, default: () => null },
+    '@/components/Chips': { statusChip: () => null, renderChip: () => null },
+  }).default;
+  const click = async label => act(async () => buttonStarting(label).click());
+  const realFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    if (requests.length === 1) return { ok: false, json: async () => ({ message: 'Reels could not be verified.' }) };
+    const folder = rows.creative_package_readiness.find(p => url.includes('/'+p.id+'/'));
+    Object.assign(folder,{ state:'approved', ready:true, blockers:[], approved_at:now });
+    return { ok:true };
+  };
+  try {
+    await mount(Page);
+    assert.equal(buttonStarting('Needs review').getAttribute('aria-checked'),'true');
+    assert.equal(buttonStarting('This week').getAttribute('aria-checked'),'true');
+    assert.equal(buttonStarting('Needs review').textContent,'Needs review2');
+    assert.ok(button('1 older item needs review'));
+    assert.doesNotMatch(document.body.textContent,/Incomplete folder|failed/);
+    await click('Review 4 assets');
+    const dialog = () => document.querySelector('dialog');
+    assert.deepEqual([...dialog().querySelectorAll('[data-version]')].map(e=>e.getAttribute('data-version')),slots.map(f=>'current-'+f+'_v1'));
+    await click('Approve all 4 assets');
+    assert.match(dialog().textContent,/Reels could not be verified/);
+    assert.match(dialog().textContent,/A new folder/);
+    await click('Approve all 4 assets');
+    assert.deepEqual(requests[1].versions,Object.fromEntries(slots.map(f=>[f,'current-'+f+'_v1'])));
+    assert.match(dialog().textContent,/B new folder/);
+    await click('Close');
+    assert.equal(buttonStarting('Needs review').textContent,'Needs review1');
+    await click('Approved');
+    assert.match(document.querySelector('.concept-grid').textContent,/A new folder/);
+    await click('Feedback for you');
+    const feedbackLink = document.querySelector('section[aria-label="Individual submissions"] a');
+    assert.equal(feedbackLink.hash,'#fpH');
+    assert.equal(new URL(feedbackLink.href).searchParams.get('library'),'/?view=feedback');
+    await click('Needs review');
+    await click('1 older item needs review');
+    assert.equal(buttonStarting('All time').getAttribute('aria-checked'),'true');
+    assert.match(document.querySelector('section[aria-label="Individual submissions"]').textContent,/past/);
+  } finally { globalThis.fetch = realFetch; await finish(); }
+});
+
+test('This week starts Monday at midnight Pacific across the daylight saving change', () => {
+  const { libraryWeek } = source('src/lib/library-review.ts');
+  const winter = libraryWeek(new Date('2026-12-07T18:00:00Z'));
+  assert.equal(winter('2026-12-07T07:59:59Z'),false);
+  assert.equal(winter('2026-12-07T08:00:00Z'),true);
+  const summer = libraryWeek(new Date('2026-07-06T18:00:00Z'));
+  assert.equal(summer('2026-07-06T06:59:59Z'),false);
+  assert.equal(summer('2026-07-06T07:00:00Z'),true);
 });
 
 test('account menu holds role, Connect Claude and Sign out; Escape closes it', async () => {

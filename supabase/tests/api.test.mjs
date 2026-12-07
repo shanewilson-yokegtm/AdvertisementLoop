@@ -130,6 +130,44 @@ ok('a pending render is saved and labelled, not passed off as finished', r.statu
 r=await call('teng','POST','creative-packages',{name:'Unfinished preview',kind:'static',versionId:`${A}_v2`});
 ok('unfinished previews cannot create concept folders',r.status===400 && /finished concept preview/.test(r.message) && (await db.query('select count(*)::int n from creative_packages')).rows[0].n===foldersBefore+1);
 
+const approveFolder = `creative-packages/${conceptFolder}/approve`;
+ok('approve folder rejects incomplete production', (await call('shane','POST',approveFolder,{})).code==='folder_incomplete');
+const productionVersions = { feed45: `${A}_v1` };
+let reelsFile;
+for (const [format, fixture] of [['square','square'],['vertical','vertical'],['reels','vertical']]) {
+  const assetId = format==='square' ? productionAsset
+    : (await call('teng','POST','assets',{concept_name:format,kind:'static',format:'vertical',folderId:conceptFolder})).data.id;
+  const uploaded = await call('teng','POST',`assets/${assetId}/uploads`, {
+    files: [{name:'final.png',content_type:'image/png'},{name:'source.svg',content_type:'image/svg+xml'}],
+  });
+  const [file,source] = uploaded.data.uploads.map(item=>item.path);
+  const bytes = readFileSync(new URL(`../../tests/campaigns/media-fixtures/${fixture}.png`,import.meta.url));
+  sdb.objects.set(file,{size:bytes.length,mimetype:'image/png',bytes});
+  sdb.objects.set(source,{size:2100,mimetype:'image/svg+xml'});
+  const saved = await call('teng','POST',`assets/${assetId}/versions`,{file_path:file,editable_path:source,source:{tool:'Claude'}});
+  productionVersions[format] = saved.data.id;
+  const bound = await call('teng','POST',`creative-packages/${conceptFolder}/renditions`,{format,versionId:saved.data.id});
+  ok(`Claude attaches the exact ${format} export to the same folder`,bound.status===200);
+  if (format==='reels') reelsFile = file;
+}
+const versionIds = Object.values(productionVersions);
+const reviewCount = async () => (await db.query('select count(*)::int n from reviews where version_id=any($1::text[])',[versionIds])).rows[0].n;
+const historyCount = async () => (await db.query('select count(*)::int n from review_history where version_id=any($1::text[])',[versionIds])).rows[0].n;
+ok('a creator cannot approve the finished folder', (await call('teng','POST',approveFolder,{versions:productionVersions})).status===403);
+r = await call('shane','POST',approveFolder,{versions:{...productionVersions,reels:'stale_v1'}});
+ok('a stale review identifies the changed rendition before approval',r.code==='folder_changed' && /Reels/.test(r.message) && await reviewCount()===1);
+const savedReels = sdb.objects.get(reelsFile);
+sdb.objects.delete(reelsFile);
+r = await call('shane','POST',approveFolder,{versions:productionVersions});
+ok('missing Reels bytes block the entire approval',r.code==='media_gate_failed' && /Reels/.test(r.message) && await reviewCount()===1);
+sdb.objects.set(reelsFile,savedReels);
+r = await call('shane','POST',approveFolder,{versions:productionVersions});
+ok('one approval of the finished Claude set creates four file decisions and a campaign-ready folder',r.status===200
+  && (await call('teng','GET',`creative-packages/${conceptFolder}`)).data.folder.ready && await reviewCount()===4, r.status===200 ? '' : JSON.stringify(r));
+const approvedHistory = await historyCount();
+r = await call('shane','POST',approveFolder,{versions:productionVersions});
+ok('retrying folder approval preserves the original audit records',r.status===200 && await historyCount()===approvedHistory);
+
 // ---------- fresh Claude conversation can retrieve everything ----------
 r = await call('teng', 'GET', `assets/${A}`);
 const v1 = r.data.versions.find(v => v.version === 1);

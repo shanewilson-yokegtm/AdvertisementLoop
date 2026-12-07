@@ -77,7 +77,7 @@ export default function FeedbackThread({ comments, inFlight, nextVersion, latest
   // In-progress items first, then newest first.
   const rows = [...going, ...[...pending].reverse()];
   return <section className="section" aria-labelledby="fpH">
-    <div className="sechead"><h2 id="fpH">Feedback to process</h2>
+    <div className="sechead"><h2 id="fpH" tabIndex={-1}>Feedback to process</h2>
       <span className="muted small">{pending.length ? `${pending.length} open${incl ? ` · ${incl} included` : ''}` : ''}{going.length ? `${pending.length ? ' · ' : ''}${going.length} processing` : ''}</span></div>
     {rows.length ? <ul className="thread" role="list" style={list}>{rows.map(card)}</ul>
       : <p className="hint">{comments.length ? 'Nothing open. Earlier feedback is under Previous runs and versions.' : 'No feedback yet.'}</p>}
