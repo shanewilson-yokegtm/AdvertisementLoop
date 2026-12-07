@@ -1,14 +1,15 @@
 import { assetVersionPath } from '@/lib/creative-loop';
+import { assetLibraryPath, type LibraryRange } from '@/lib/library-review';
 
 type Ref = { assetId: string; versionId: string };
 export type ReviewQueue = { items: Ref[]; returnPath: string };
 const storageKey = 'yoke-review-queue';
 
-export function startReviewQueue(items: Ref[], query: string) {
-  sessionStorage.setItem(storageKey, JSON.stringify({ items, returnPath: reviewLibraryPath(query) }));
+export function startReviewQueue(items: Ref[], query: string, range: LibraryRange = 'week') {
+  sessionStorage.setItem(storageKey, JSON.stringify({ items, returnPath: reviewLibraryPath(query, range) }));
 }
-export function reviewLibraryPath(query = '') {
-  return '/?' + new URLSearchParams({ view: 'review', ...(query ? { q: query } : {}) });
+export function reviewLibraryPath(query = '', range: LibraryRange = 'week') {
+  return assetLibraryPath('review', range, query);
 }
 export const reviewPath = (r: Ref) => assetVersionPath(r.assetId, r.versionId) + '&review=1';
 export function readReviewQueue(): ReviewQueue | null {

@@ -85,15 +85,22 @@ export function useMembers() {
 }
 
 // ---- live table rows ----
-export function useRows<T>(table: string, opts: { order?: string; asc?: boolean; filter?: [string, string] } = {}) {
+export function useRows<T>(table: string, opts: { order?: string; asc?: boolean; filter?: [string, string]; pageBy?: string[] } = {}) {
   const [rows, setRows] = useState<T[]>([]); const [ready, setReady] = useState(false); const [err, setErr] = useState<string | null>(null);
   const key = table + JSON.stringify(opts);
   const load = useCallback(async () => {
-    let q: any = sb().from(table).select('*');
-    if (opts.filter) q = q.eq(opts.filter[0], opts.filter[1]);
-    if (opts.order) q = q.order(opts.order, { ascending: !!opts.asc });
-    const { data, error } = await q.limit(1000);
-    if (error) setErr(error.message); else { setRows(data as T[]); setErr(null); }
+    const rows: T[] = [];
+    const pageSize = opts.pageBy ? 500 : 1000;
+    for (let offset = 0; ; offset += pageSize) {
+      let q: any = sb().from(table).select('*');
+      if (opts.filter) q = q.eq(opts.filter[0], opts.filter[1]);
+      if (opts.order) q = q.order(opts.order, { ascending: !!opts.asc });
+      for (const column of opts.pageBy || []) q = q.order(column, { ascending: true });
+      const { data, error } = await q.range(offset, offset + pageSize - 1);
+      if (error) { setErr(error.message); break; }
+      rows.push(...(data as T[]));
+      if (!opts.pageBy || data.length < pageSize) { setRows(rows); setErr(null); break; }
+    }
     setReady(true);
   }, [key]); // eslint-disable-line
   useEffect(() => {
