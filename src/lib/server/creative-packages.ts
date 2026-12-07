@@ -4,9 +4,11 @@ import { ApiError, atLeast, dbError, type Actor } from './api';
 import { inspectStoredCreative } from './publication-media-gate';
 import { mediaRuntimeSelfcheck } from './media-selfcheck';
 import { handleCreativePackageArchive } from './creative-package-archive';
+import { renditionLabels } from '../library-review';
 
 const uuid = z.string().uuid();
 const format = z.enum(['square', 'feed45', 'stories', 'reels', 'vertical']);
+const approvalVersions = z.partialRecord(z.enum(['square', 'feed45', 'vertical', 'reels']), z.string().min(3).max(120));
 const unwrap = <T>(r: { data: T; error: any }): T => { if (r.error) throw dbError(r.error); return r.data; };
 
 /** Shared browser/API/MCP operations; callers never submit inspection attestations. */
@@ -67,27 +69,36 @@ export async function handleCreativePackages(db: SupabaseClient, actor: Actor, m
     return unwrap(await db.rpc('set_creative_rendition', { p_id: id, p_format: input.format, p_version: input.versionId, p_actor: actor.user_id }));
   }
   if (action !== 'approve' && action !== 'inspect') throw new ApiError(404, 'not_found', 'Unknown asset folder operation.');
-  z.object({}).strict().parse(body ?? {});
+  const input = z.object({ versions: approvalVersions.optional() }).strict().safeParse(body ?? {});
+  if (!input.success || (action === 'inspect' && input.data.versions)) throw new ApiError(400, 'invalid', 'Invalid folder review selection.');
   if (action === 'approve' && !atLeast(actor, 'approver')) throw new ApiError(403, 'forbidden', 'An approver must review the finished asset folder.');
   const folder = unwrap(await db.from('creative_packages').select('*').eq('id', id).maybeSingle());
   if (!folder) throw new ApiError(404, 'not_found', 'Asset folder not found.');
   if (action === 'inspect' && !atLeast(actor,'approver') && !(folder.owner_id === actor.user_id && atLeast(actor,'creator')))
     throw new ApiError(403,'forbidden','The folder owner or an approver must check its saved files.');
   const renditions = unwrap(await db.from('creative_package_renditions').select('*').eq('package_id', id));
-  if (!renditions?.length || (action === 'approve' && !['square', 'feed45', 'vertical', ...(folder.requires_reels === false ? [] : ['reels'])].every(f => renditions.some(r => r.format === f))))
-    throw new ApiError(409, 'folder_incomplete', action === 'inspect' ? 'This folder has no saved renditions to check yet.' : 'All required folder renditions must all be generated and reviewed before approving this folder.');
+  const versions = Object.fromEntries((renditions || []).map(r => [r.format, r.version_id]));
+  const required = ['square', 'feed45', 'vertical', ...(folder.requires_reels === false ? [] : ['reels'])];
+  const changed = input.data.versions && Object.keys(renditionLabels).filter(f => versions[f] !== input.data.versions?.[f as keyof typeof renditionLabels]);
+  if (changed?.length) {
+    const labels = changed.map(f => renditionLabels[f as keyof typeof renditionLabels]).join(', ');
+    throw new ApiError(409, 'folder_changed', `${labels} changed. Open the folder again to review the current files.`);
+  }
+  if (!renditions?.length || (action === 'approve' && !required.every(f => versions[f])))
+    throw new ApiError(409, 'folder_incomplete', action === 'inspect' ? 'This folder has no saved renditions to check yet.' : 'Attach every required campaign asset before approving the folder.');
   const inspectedVersionIds: string[] = [], recoveredVersionIds: string[] = [];
   for (const r of renditions) {
+    const label = renditionLabels[r.format as keyof typeof renditionLabels] || r.format;
     const v = unwrap(await db.from('versions').select('*').eq('id', r.version_id).maybeSingle());
-    if (!v) throw new ApiError(409, 'media_missing', 'An exact rendition version is missing.');
+    if (!v) throw new ApiError(409, 'media_missing', `${label}: the saved file is missing.`);
     try {
       const actual = await inspectStoredCreative(db, { assetId: v.asset_id, versionId: v.id, format: r.format === 'reels' ? 'vertical' : r.format,
         width: v.width, height: v.height, contentType: v.content_type, sha256: v.sha256 }, folder.kind, folder.name, {recoverMissing:true});
       unwrap(await db.rpc('creative_package_record_inspection', { p_version: v.id, p_sha256: actual.sha256,
         p_width: actual.width, p_height: actual.height, p_content_type: actual.contentType }));
       inspectedVersionIds.push(v.id); if (actual.recovered) recoveredVersionIds.push(v.id);
-    } catch (e) { throw new ApiError(409, 'media_gate_failed', e instanceof Error ? e.message : 'Actual file inspection failed.'); }
+    } catch (e) { throw new ApiError(409, 'media_gate_failed', `${label}: ${e instanceof Error ? e.message : 'Actual file inspection failed.'}`); }
   }
   if (action === 'inspect') return {folder:unwrap(await db.from('creative_package_readiness').select('*').eq('id',id).single()),inspectedVersionIds,recoveredVersionIds};
-  return unwrap(await db.rpc('approve_creative_package', { p_id: id, p_actor: actor.user_id }));
+  return unwrap(await db.rpc('approve_creative_package_renditions', { p_id: id, p_versions: versions, p_actor: actor.user_id }));
 }
