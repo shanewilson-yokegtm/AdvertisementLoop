@@ -1,0 +1,6 @@
+{
+  "name": "weekly-review",
+  "version": "0.1.0",
+  "description": "Weekly Review for Yoke V3 Meta campaigns: the Monday brief, alignment in Ad Studio, and a controller that runs locked work orders through focused agents.",
+  "author": { "name": "Yoke GTM" }
+}

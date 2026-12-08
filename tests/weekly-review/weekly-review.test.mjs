@@ -213,10 +213,10 @@ test('a new week carries verified identities forward and shows last week\'s deci
   assert.equal(review.decisions.length, 0); assert.equal(cand(review, AD.foilVideo).identity.status, 'verified');
 });
 
-test('the connector adds exactly one open and one save operation', async () => {
+test('the connector weekly tools: open, save, brief, align, work · no authorize', async () => {
   const { db } = await database(); const tools = new Map();
   registerWeeklyReviewTools({ registerTool: (name, config, cb) => tools.set(name, { config, cb }) }, db, creator, deps());
-  assert.deepEqual([...tools.keys()], ['weekly_review', 'weekly_review_save']); assert.deepEqual([...WEEKLY_REVIEW_TOOL_NAMES], [...tools.keys()]);
+  assert.deepEqual([...tools.keys()], ['weekly_review', 'weekly_review_save', 'weekly_review_brief', 'weekly_review_align', 'weekly_review_work']); assert.deepEqual([...WEEKLY_REVIEW_TOOL_NAMES], [...tools.keys()]);
   assert.deepEqual(TOOL_NAMES.filter(n => /weekly/.test(n)), [...tools.keys()]);
   const opened = JSON.parse((await tools.get('weekly_review').cb({})).content[0].text);
   assert.equal(opened.revision, 1); assert.equal(opened.remaining.length, 6); assert.equal(opened.saved, true);

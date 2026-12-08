@@ -5,8 +5,10 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { ApiError, atLeast, dbError, type Actor } from './api';
 import { digest } from '../campaigns/playbook';
 import { MetaReportingError } from './meta-reporting';
+import { handleRun } from './weekly-review-run';
 import { checkPages, readLibrary, readMetaWeek, readSignupTracker, trackerConfig } from './weekly-review-sources';
-import { ACTIONS, SOURCE_LABELS, compact, derive, diffInputs, emptyReview, inputsHash, reviewId, reviewWeek, scopeKey,
+import { ACTIONS, SOURCE_LABELS } from '../weekly-review/labels';
+import { compact, derive, diffInputs, emptyReview, inputsHash, reviewId, reviewWeek, scopeKey,
   type Decision, type Inputs, type LibraryInput, type MetaInput, type PagesInput, type ReviewKey, type ReviewState, type ScopeCampaign, type SignupInput, type SourceKey, type SourceStatus } from '../weekly-review/model';
 
 export type ReviewReaders = { meta: ((key: ReviewKey) => Promise<MetaInput>) | null; signups: ((key: ReviewKey) => Promise<SignupInput>) | null;
@@ -45,17 +47,17 @@ function readersFor(db: SupabaseClient, deps: ReviewDeps, now: Date): ReviewRead
   return { meta: meta ? key => readMetaWeek(meta, key, now, fetcher) : null, signups: tracker ? key => readSignupTracker(tracker, key, now, fetcher) : null,
     library: () => readLibrary(db, now), pages: urls => checkPages(urls, hosts, now, fetcher), ...deps.readers };
 }
-function keyFor(deps: ReviewDeps, week: string | null | undefined, now: Date): ReviewKey {
+export function keyFor(deps: ReviewDeps, week: string | null | undefined, now: Date): ReviewKey {
   const config = reviewConfig(deps.env || process.env);
   try { return { accountId: config.accountId, timezone: config.timezone, scope: config.scope, ...reviewWeek(now, config.timezone, week) }; }
   catch (e) { throw new ApiError(400, 'invalid', (e as Error).message); }
 }
-async function load(db: SupabaseClient, key: ReviewKey, now: Date) {
+export async function load(db: SupabaseClient, key: ReviewKey, now: Date) {
   const row: any = unwrap(await db.from('weekly_reviews').select('state,checked_at').eq('id', reviewId(key)).maybeSingle());
   // Re-derive on read so "ended" and blockers reflect the clock even when no input changed.
   return { state: row?.state ? derive(row.state as ReviewState, now.toISOString()) : null, checkedAt: row?.checked_at ? new Date(row.checked_at).toISOString() : null };
 }
-const commit = async (db: SupabaseClient, actor: Actor, state: ReviewState, expected: number, kind: 'refresh' | 'decide', requestKey: string, hash: string) =>
+export const commit = async (db: SupabaseClient, actor: Actor, state: ReviewState, expected: number, kind: 'refresh' | 'decide' | 'brief' | 'align' | 'authorize' | 'work', requestKey: string, hash: string) =>
   unwrap(await db.rpc('weekly_review_commit', { p_review: state.id, p_expected: expected, p_actor: actor.user_id, p_kind: kind, p_key: requestKey, p_hash: hash, p_state: state,
     p_account: state.key.accountId, p_week_start: state.key.weekStart, p_scope: scopeKey(state.key.scope) })) as unknown as { state: ReviewState; repeated: boolean };
 
@@ -164,17 +166,18 @@ export async function handleWeeklyReview(db: SupabaseClient, actor: Actor, metho
     if (method === 'GET' && (!action || action === 'summary')) {
       const key = keyFor(deps, query.get('week'), now); const { state, checkedAt } = await load(db, key, now);
       if (action === 'summary') return state ? compact(state, deps.appUrl || '', checkedAt) : { reviewId: reviewId(key), revision: 0, week: `${key.weekStart}..${key.weekEnd}`, saved: false };
-      return { key, reviewId: reviewId(key), review: state, checkedAt, canEdit: atLeast(actor, 'creator') };
+      return { key, reviewId: reviewId(key), review: state, checkedAt, canEdit: atLeast(actor, 'creator'), canAuthorize: atLeast(actor, 'approver') };
     }
     if (method === 'POST' && (action === 'refresh' || action === 'open')) {
       const key = keyFor(deps, (body as any)?.week ?? query.get('week'), now); const result = await refreshReview(db, actor, key, deps);
       // `open` is the Claude read/resume: the same refresh the page runs, returned as one compact packet.
-      return action === 'open' ? { ...compact(result.review, deps.appUrl || '', result.checkedAt), saved: result.review.revision > 0, refreshed: !result.unchanged } : { ...result, key, canEdit: atLeast(actor, 'creator') };
+      return action === 'open' ? { ...compact(result.review, deps.appUrl || '', result.checkedAt), saved: result.review.revision > 0, refreshed: !result.unchanged } : { ...result, key, canEdit: atLeast(actor, 'creator'), canAuthorize: atLeast(actor, 'approver') };
     }
     if (method === 'POST' && action === 'decisions') {
       const result = await saveReview(db, actor, body, deps);
       return (body as any)?.compact ? { repeated: result.repeated, ...compact(result.review, deps.appUrl || '', null) } : result;
     }
+    if (action === 'brief' || action === 'align' || action === 'authorize' || action === 'work') return await handleRun(db, actor, method, action, body, query, deps, { load, commit, keyFor });
     if (method === 'POST' && action === 'fixtures') {
       if (actor.role !== 'admin') throw new ApiError(403, 'forbidden', 'Admins load saved input snapshots.');
       const input = fixtureSchema.parse(body); const key = keyFor(deps, input.week, now);

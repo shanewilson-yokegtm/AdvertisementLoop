@@ -15,7 +15,7 @@ create index weekly_reviews_recent on public.weekly_reviews(account_id, week_sta
 create table public.weekly_review_events (
   id uuid primary key default gen_random_uuid(), review_id text not null references public.weekly_reviews(id),
   revision integer not null, actor_id uuid not null references public.members(user_id),
-  kind text not null check (kind in ('refresh','decide')), request_key text not null, request_hash text not null,
+  kind text not null check (kind in ('refresh','decide','brief','align','authorize','work')), request_key text not null, request_hash text not null,
   result jsonb not null, created_at timestamptz not null default now(),
   unique(review_id, revision), unique(review_id, request_key)
 );

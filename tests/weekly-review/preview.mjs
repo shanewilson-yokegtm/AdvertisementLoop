@@ -2,7 +2,7 @@
  * Nothing here talks to an ad account, the tracker or production. Inputs are saved snapshots, labelled Fixture in the page.
  *   npm run preview:weekly-review                      synthetic example data
  *   npm run preview:weekly-review -- --seed file.json  snapshots kept outside this repository
- * Open http://localhost:4317/review  ·  add ?as=two for a second teammate, ?as=viewer for read-only. */
+ * Open http://localhost:4317/review (desk) or /review/ads (every ad)  ·  add ?as=two for a second teammate, ?as=viewer for read-only. */
 import { createServer } from 'node:http';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -31,8 +31,10 @@ export async function start({ seed = null, port = 4317 } = {}) {
   const temp = await mkdtemp(path.join(tmpdir(), 'weekly-review-')); const entry = path.join(temp, 'entry.tsx');
   await writeFile(entry, `import {createRoot} from 'react-dom/client';
 import WeeklyReview from ${JSON.stringify(path.join(fx.root, 'src/components/review/WeeklyReview.tsx'))};
+import Desk from ${JSON.stringify(path.join(fx.root, 'src/components/review/Desk.tsx'))};
 import ${JSON.stringify(path.join(fx.root, 'src/app/globals.css'))};
-createRoot(document.getElementById('app')).render(<main className="wrap" style={{paddingTop:24,paddingBottom:48}}><WeeklyReview/></main>);`);
+const ads = location.pathname.startsWith('/review/ads');
+createRoot(document.getElementById('app')).render(<main className="wrap" style={{paddingTop:24,paddingBottom:48}}>{ads ? <WeeklyReview/> : <Desk/>}</main>);`);
   await build({ entryPoints: [entry], bundle: true, outfile: path.join(temp, 'app.js'), jsx: 'automatic', platform: 'browser', nodePaths: [path.join(fx.root, 'node_modules')],
     alias: { '@': path.join(fx.root, 'src') }, define: { 'process.env.NODE_ENV': '"production"' }, logLevel: 'silent' });
   const html = label => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Weekly review · local preview</title><link rel="stylesheet" href="/app.css"></head><body><div style="background:#111317;color:#fff;padding:8px 16px;font:12px Arial;text-align:center">LOCAL PREVIEW · ${label} · saved snapshots · nothing is sent to the ad account</div><div id="app"></div><script src="/app.js"></script></body></html>`;

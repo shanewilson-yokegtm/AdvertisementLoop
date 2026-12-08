@@ -4,7 +4,7 @@ import { digest } from '../campaigns/playbook';
 import { shiftDay, dateInZone } from '../performance/model';
 
 import { ACTIONS, ACTION_LABELS, SOURCE_LABELS, type Action, type SourceKey } from './labels';
-export { ACTIONS, ACTION_LABELS, SOURCE_LABELS, type Action, type SourceKey };
+export type { Action, SourceKey };
 /** Actions that put an ad in front of people next flight. Only these need a working page, tracking and an exact identity. */
 const RUNS_NEXT: Action[] = ['promote', 'keep_benchmark', 'retest'];
 
@@ -280,7 +280,11 @@ export function compact(state: ReviewState, appUrl: string, checkedAt: string | 
     remaining: state.candidates.filter(c => !decided.has(c.key)).map(c => ({ ...row(c), proposed: { action: c.proposal.action, evidence: c.proposal.evidence, variable: c.proposal.variable, revisitOn: c.proposal.revisitOn } })),
     decided: state.candidates.filter(c => decided.has(c.key)).map(c => { const d = decided.get(c.key)!; return { ...row(c), decision: { action: d.action, rationale: d.rationale, variable: d.variable, revisitOn: d.revisitOn, group: d.groupKey, by: d.decidedBy.name, at: d.decidedAt, objects: d.objects }, newEvidence: c.newEvidence }; }),
     plan: { label: state.plan.label, groups: state.groups.map(g => ({ key: g.key, name: g.name, budget: g.budget ? { ...g.budget, note: 'One shared budget at the ad-set level' } : null, adSetId: g.adSetId, adIds: g.adIds, note: g.note })) },
+    brief: (state as any).brief ? { writtenAt: (state as any).brief.writtenAt, by: (state as any).brief.writtenBy.name, analysis: (state as any).brief.analysis,
+      proposals: (state as any).brief.proposals.map((p: any) => lean({ id: p.id, kind: p.kind, verb: p.verb, target: p.target, why: p.why, expect: p.expect, check: p.check, checkOn: p.checkOn,
+        adIds: p.adIds, adSetId: p.adSetId, budget: p.budget, live: p.live, choice: p.choice, changed: p.changed || null, locked: !!p.lockedAt, source: p.source })) } : null,
+    workOrders: ((state as any).workOrders || []).map((w: any) => lean({ id: w.id, agent: w.agent, title: w.title, target: w.target, status: w.status, live: w.live, dueOn: w.dueOn, result: w.result })),
     plannedActions: state.actions, unmatchedSignups: state.unmatched, changesSinceLastReview: { since: state.changesSince, changes: state.changes }, previousWeek: state.previous,
-    instructions: 'Summarize `remaining` first. Save a choice only when the person states it, with weekly_review_save and this revision. A name never identifies an ad: use adId. Rows marked fixture come from a saved snapshot, not a live read. This review reports and saves decisions; it cannot change spend or delivery.',
+    instructions: 'If `brief` is set, lead with its analysis and proposals: that is the week\'s decision. Change, add or drop a proposal with weekly_review_align when the person asks, and record approve or skip only when the person states it. Live changes are authorized by a person in the app, never through Claude. Otherwise summarize `remaining` first. Save a choice only when the person states it, with weekly_review_save and this revision. A name never identifies an ad: use adId. Rows marked fixture come from a saved snapshot, not a live read. This review reports and saves decisions; it cannot change spend or delivery.',
   };
 }

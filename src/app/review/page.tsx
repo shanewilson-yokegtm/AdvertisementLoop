@@ -1,3 +1,3 @@
-import WeeklyReview from '@/components/review/WeeklyReview';
+import Desk from '@/components/review/Desk';
 
-export default function ReviewPage() { return <WeeklyReview />; }
+export default function ReviewPage() { return <Desk />; }

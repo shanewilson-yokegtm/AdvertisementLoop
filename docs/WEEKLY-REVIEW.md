@@ -63,3 +63,25 @@ npm run test:weekly-review
 ```
 
 Covers the same-name video and static, the Dec 7 lineup with one shared budget, reopening in a second session, repeated refreshes, a landing-page 404, an expired ad set, a failed pull and the two connector tools.
+
+## Monday brief, alignment and the controller
+
+The review is a weekly loop: **1 Analysis → 2 Align → 3 Execute**, all on the same saved review.
+
+| Step | Who | How | What it writes |
+|---|---|---|---|
+| Brief | Scheduled Claude run, Monday ~6 AM Vancouver | `weekly-brief` skill → `weekly_review` then `weekly_review_brief` | Two paragraphs of analysis and proposals. Each proposal names exact Meta IDs and says why, what it should do, and how we'll know. |
+| Align | The owner, in `/review` or in Claude | Approve / Skip in the page; questions and changes in Claude through `weekly_review_align` | A changed proposal needs approving again. **Lock** needs every open proposal decided. |
+| Lock | The owner | `align` with `lock: true` | Work orders: one per approved change, plus a dated check-in for every "how we'll know" date. |
+| Authorize | An approver, **in the app only** | **Authorize live changes** in `/review` | Live orders (turn on, pause, budget) move from *Needs authorization* to *Queued*. The connector has no authorize tool. |
+| Execute | `weekly-controller` skill | `weekly_review_work` list → one agent per due order → claim → report | Status, Meta read-before and read-after, a one-line result. |
+
+Work-order rules, enforced on the server:
+
+- A live order can be claimed only after a person authorized it, and only by one run at a time.
+- `done` on a live order needs the Meta read-back showing the authorized state (`ACTIVE`, `PAUSED`, or the new budget). Otherwise the report is refused.
+- `unknown` stops the order. Agents never retry it; a person reconciles it in the page after checking Meta. A retried live order needs a fresh authorization.
+- A check-in that trips its rule returns one follow-up **proposal**. It waits for the owner like any other proposal; it is never an action.
+- Turning on an ad whose ad set has ended, or naming an ID that is not in the review, is refused when the proposal is written.
+
+`/review/ads` keeps the full per-ad view (IDs, Library identity, blockers, lineup) for checking details.
