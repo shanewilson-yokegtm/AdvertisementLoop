@@ -58,6 +58,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
           <Link href="/create" aria-current={path.startsWith('/create') ? 'page' : undefined}>Create an ad</Link>
           <Link href="/campaigns" aria-current={path.startsWith('/campaigns') ? 'page' : undefined}>Campaigns</Link>
           <Link href="/performance" aria-current={path.startsWith('/performance') ? 'page' : undefined}>Performance</Link>
+          <Link href="/review" aria-current={path.startsWith('/review') ? 'page' : undefined}>Weekly review</Link>
         </nav>
         <AccountMenu member={member} email={email} />
       </div></header>

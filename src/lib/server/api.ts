@@ -123,6 +123,11 @@ export async function handle(db: SupabaseClient, a: Actor, method: string, parts
     return handleCampaign(db, a, method, parts.slice(1), body, query);
   }
 
+  if (r0 === 'weekly-review') {
+    const { handleWeeklyReview } = await import('./weekly-review');
+    return handleWeeklyReview(db, a, method, parts.slice(1), body, query, { appUrl });
+  }
+
   if (method === 'GET' && r0 === 'me') return { user_id: a.user_id, email: a.email, display_name: a.display_name, role: a.role };
 
   // Higgsfield (Seedance 2.5) for Claude via a personal token: same code, limits and idempotency as the in-app button.

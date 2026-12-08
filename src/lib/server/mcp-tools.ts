@@ -6,6 +6,7 @@ import * as z from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { ApiError, handle, type Actor } from './api';
 import { registerCampaignTools, CAMPAIGN_TOOL_NAMES } from '../campaigns/mcp';
+import { registerWeeklyReviewTools, WEEKLY_REVIEW_TOOL_NAMES } from '../weekly-review/mcp';
 
 type Call = (method: 'GET' | 'POST', parts: string[], body?: any, query?: Record<string, string>) => Promise<any>;
 
@@ -22,7 +23,7 @@ const READ = { readOnlyHint: true, destructiveHint: false, openWorldHint: false 
 const WRITE = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 
 export const TOOL_NAMES = ['list_asset_folders', 'get_asset_folder', 'create_asset_folder', 'set_concept_preview', 'link_folder_asset', 'approve_ad_concept', 'set_folder_rendition', 'approve_asset_folder', 'whoami', 'brand_pack', 'list_ads', 'get_ad', 'feedback_inbox', 'create_ad', 'request_upload_urls', 'attach_editable_source', 'save_version', 'save_pending_version',
-  'add_feedback', 'decide_feedback', 'regenerate_ad', 'start_revision', 'get_revision', 'complete_revision', 'fail_revision', 'revert_ad', 'list_slack_channels', 'post_to_slack', 'higgsfield_usage', 'higgsfield_generate', 'higgsfield_regenerate', 'higgsfield_status', ...CAMPAIGN_TOOL_NAMES] as const;
+  'add_feedback', 'decide_feedback', 'regenerate_ad', 'start_revision', 'get_revision', 'complete_revision', 'fail_revision', 'revert_ad', 'list_slack_channels', 'post_to_slack', 'higgsfield_usage', 'higgsfield_generate', 'higgsfield_regenerate', 'higgsfield_status', ...CAMPAIGN_TOOL_NAMES, ...WEEKLY_REVIEW_TOOL_NAMES] as const;
 
 export function buildMcpServer(db: SupabaseClient, actor: Actor, appUrl: string, call: Call = (m, p, b, q) => handle(db, actor, m, p, b ?? null, new URLSearchParams(q || {}), appUrl)) {
   const s = new McpServer({ name: 'yoke-ad-studio', version: '1.0.0' }, {
@@ -30,9 +31,11 @@ export function buildMcpServer(db: SupabaseClient, actor: Actor, appUrl: string,
       'Read brand_pack before writing copy. Owners (and Shane as admin) change their own ads; everyone can read and comment. ' +
       'Saving is not approval; final approval happens in the app. Never invent ids or links: report only what tools return. ' +
       'higgsfield_generate costs money and post_to_slack posts publicly: ask the person first, every time. ' +
-      'Campaign tools share the campaign memo and revision across teammates. campaign_prepare is a read-only GET that computes the current review packet without writes. Native Meta publication consumes that saved preparation directly: inspect campaign_publication_plan, preserve its structured measurement agreement, and authorize only after the person explicitly requests real publication with delivery OFF. Resume campaign_publish_paused with the same authorization ID. Connection configuration is not operational verification; report actual blockers and observed results. Unknown effects require explicit reconciliation, never a replacement create. Native publication cannot activate. Legacy launch adapters remain disconnected and must not substitute for native publication.',
+      'Campaign tools share the campaign memo and revision across teammates. campaign_prepare is a read-only GET that computes the current review packet without writes. Native Meta publication consumes that saved preparation directly: inspect campaign_publication_plan, preserve its structured measurement agreement, and authorize only after the person explicitly requests real publication with delivery OFF. Resume campaign_publish_paused with the same authorization ID. Connection configuration is not operational verification; report actual blockers and observed results. Unknown effects require explicit reconciliation, never a replacement create. Native publication cannot activate. Legacy launch adapters remain disconnected and must not substitute for native publication. ' +
+      'For "review this week", call weekly_review: it opens the same saved review the app shows. Save a decision with weekly_review_save only when the person states it; identify ads by Meta ad ID, never by name.',
   });
   registerCampaignTools(s, db, actor);
+  registerWeeklyReviewTools(s, db, actor, { appUrl });
   const reg = (name: string, cfg: { title: string; description: string; inputSchema?: z.ZodRawShape; annotations: Record<string, boolean> }, cb: (args: any) => Promise<unknown>) =>
     s.registerTool(name, { title: cfg.title, description: cfg.description, inputSchema: cfg.inputSchema ?? {}, annotations: { title: cfg.title, ...cfg.annotations } }, (args: any) => run(() => cb(args)));
 
