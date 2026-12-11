@@ -114,7 +114,7 @@ export default function ScoreboardTrend({
     >
       <div className="perf-panel-head">
         <div>
-          <span className="perf-eyebrow">ACTIVE CAMPAIGNS / OVER TIME</span>
+          <span className="perf-eyebrow">SELECTED PERIOD</span>
           <h2 id="score-trend-title">Performance over time.</h2>
         </div>
         <span className="score-grain">
@@ -180,7 +180,7 @@ export default function ScoreboardTrend({
               }}
               onPointerLeave={() => setInspected(null)}
             >
-              <title>{metric.label} across currently active campaigns</title>
+              <title>{metric.label} across campaigns with spend or conversions in the selected period</title>
               {[0, 1, 2, 3, 4].map((t) => (
                 <g key={t}>
                   <line
