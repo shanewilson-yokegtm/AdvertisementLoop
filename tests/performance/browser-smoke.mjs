@@ -94,6 +94,7 @@ const ledger = [
   delivery(48, "212", "313", "Outbound Worked", 32, 160, 4, 2),
   delivery(1, "214", "401", "Legacy", 100, 300, 6, 2),
   delivery(1, "215", "402", "Experiment", 50, 40, 0, 3),
+  delivery(2, "215", "402", "Experiment", 0, 0, 0, 1),
   delivery(3, "216", "403", "Trial", 5, 10, 0, 0),
 ];
 
@@ -304,9 +305,9 @@ try {
   const cards = page.getByRole("region", { name: "Aggregate scoreboard" });
   assert.match(
     await cards.locator("article").first().innerText(),
-    /Spend.*CAD[\s\S]*\$300\.00/,
+    /Spend.*CAD[\s\S]*\$350\.00/,
   );
-  assert.match(await cards.locator("article").nth(1).innerText(), /\$50\.00/);
+  assert.match(await cards.locator("article").nth(1).innerText(), /\$38\.89/);
   assert.match(await cards.locator("article").nth(2).innerText(), /100/);
   assert.match(await cards.locator("article").nth(3).innerText(), /1\.50%/);
   assert.equal(
@@ -316,14 +317,14 @@ try {
     "true",
   );
   checks.push(
-    "One Spend-first aggregate per metric across active campaigns; paused campaign excluded; blended CPL and conversions; exact provider reach/CTR",
+    "Yesterday includes the paused campaign in spend, conversions and blended CPL and uses provider reach and CTR",
   );
   assert.deepEqual(await cards.locator("article strong").allTextContents(), [
-    "$300.00",
-    "$50.00",
+    "$350.00",
+    "$38.89",
     "100",
     "1.50%",
-    "6",
+    "9",
   ]);
   assert.equal(await cards.locator(".score-split").count(), 0);
   assert.ok(
@@ -407,13 +408,26 @@ try {
   checks.push("All date presets and custom dates recalculate the complete spending ad-set list, including historical paused sets; multi-ad drilldown and campaign totals reconcile");
   await table.waitFor();
   assert.equal(await table.locator("tr.score-campaign-row").count(), 1);
-  assert.match(await cards.locator("article").first().innerText(), /\$300\.00/);
+  assert.match(await cards.locator("article").first().innerText(), /\$350\.00/);
   assert.match(await cards.locator("article").nth(2).innerText(), /100/);
   checks.push(
     "Campaign table filtering leaves the top aggregates and trend unchanged",
   );
   await page.getByLabel("Scoreboard campaign scope").selectOption("");
   await table.waitFor();
+  const conversionOnlyDay = shiftDay(today, -2);
+  await page.getByLabel("Start date").fill(conversionOnlyDay);
+  await page.getByLabel("End date").fill(conversionOnlyDay);
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  const pausedCampaign = table.getByRole("button", { name: "YOKE_Meta_v2_NewCreative" });
+  await pausedCampaign.waitFor();
+  assert.equal(await cards.locator("article strong").first().textContent(), "$0.00");
+  assert.equal(await cards.locator("article strong").last().textContent(), "1");
+  await pausedCampaign.click();
+  const pausedSet = table.getByRole("button", { name: "Prior experiment" });
+  await pausedSet.click();
+  assert.equal(await table.locator(".score-ad-row td").nth(5).textContent(), "1");
+  checks.push("A conversion on a zero-spend day appears in the cards, paused campaign, ad set and ad");
   await page.getByRole("button", { name: "7 days", exact: true }).click();
   await table.waitFor();
   await page
