@@ -72,7 +72,7 @@ export async function loadMetaPerformance(config: Config, range: Period, campaig
   const before = previousRange(range);
   const insight = (period: Period, level: string, extra: Record<string, string> = {}) => graph.pages<Insight>(`${accountPath}/insights`, {
     fields, level, time_range: JSON.stringify({ since: period.from, until: period.to }),
-    use_unified_attribution_setting: 'true', action_report_time: 'impression',
+    use_unified_attribution_setting: 'true', action_report_time: 'conversion',
     ...(campaignId ? { filtering: JSON.stringify([{ field: 'campaign.id', operator: 'IN', value: [campaignId] }]) } : {}), ...extra,
   });
   // All independent data starts together; optional metadata failures do not erase performance.
