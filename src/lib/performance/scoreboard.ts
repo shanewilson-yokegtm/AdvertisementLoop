@@ -49,7 +49,7 @@ export function uniqueOutboundCtr(row?: Insight | null): number | null {
 export function score(
   row: Insight | undefined | null,
   version: CampaignVersion,
-  data: PerformanceData,
+  data: Pick<PerformanceData, "yokeFormFill">,
 ): Score {
   const spend = numeric(row?.spend);
   const conversions =
@@ -69,6 +69,10 @@ export function score(
     uniqueOutboundCtr: uniqueOutboundCtr(row),
     conversions,
   };
+}
+
+export function hasReportActivity(metrics: Pick<Score, "spend" | "conversions">) {
+  return metrics.spend > 0 || (metrics.conversions ?? 0) > 0;
 }
 
 export function campaignScores(
@@ -185,7 +189,7 @@ export type TrendPoint = AggregateScore & {
 
 /** Blended event total requested for the overview. Campaign rows retain the event definition. */
 function combined(
-  rows: CampaignScore[],
+  rows: Score[],
   account: Insight | null,
 ): AggregateScore {
   const conversions = rows.some((r) => r.conversions == null)
@@ -202,14 +206,10 @@ function combined(
   };
 }
 
-export function activeScoreboard(data: PerformanceData) {
-  const campaigns = campaignScores(data).filter((c) => c.spend > 0),
+export function periodScoreboard(data: PerformanceData) {
+  const campaigns = campaignScores(data).filter(hasReportActivity),
     config = data.scoreboard;
-  const spendingIds = new Set(campaigns.map((c) => c.id));
-  const activeIds = new Set(
-    (config?.activeCampaignIds || []).filter((id) => spendingIds.has(id)),
-  );
-  const active = campaigns.filter((c) => activeIds.has(c.id));
+  const versions = new Map(campaigns.map((c) => [c.id, c.version]));
   const unavailable: AggregateScore = {
     spend: null,
     cpl: null,
@@ -217,7 +217,7 @@ export function activeScoreboard(data: PerformanceData) {
     uniqueOutboundCtr: null,
     conversions: null,
   };
-  const total = config ? combined(active, config.activeTotal) : unavailable;
+  const total = config ? combined(campaigns, data.accountTotal) : unavailable;
   const points: TrendPoint[] = [];
   if (config && !config.trendError) {
     const step = config.granularity === "week" ? 7 : 1;
@@ -244,12 +244,14 @@ export function activeScoreboard(data: PerformanceData) {
               )?.[1] ?? -1,
             ) === hour;
       const future = hour != null && hour > config.currentHour;
+      const intervalScores = config.campaignSeries.filter(matches).flatMap((row) => {
+        const version = row.campaign_id && versions.get(row.campaign_id);
+        return version ? [score(row, version, data)] : [];
+      });
       let value = future
         ? unavailable
         : combined(
-            campaignScores(data, config.campaignSeries.filter(matches)).filter(
-              (c) => activeIds.has(c.id),
-            ),
+            intervalScores,
             config.accountSeries.find(matches) || null,
           );
       // Meta hourly reports are used for spend only. Unsupported unique/conversion fields are not zeros.
@@ -275,9 +277,8 @@ export function activeScoreboard(data: PerformanceData) {
     campaigns,
     total,
     points,
-    activeCount: activeIds.size,
     granularity: config?.granularity || "day",
     trendError: config?.trendError || null,
-    unmapped: active.some((c) => c.conversions == null),
+    unmapped: campaigns.some((c) => c.conversions == null),
   };
 }

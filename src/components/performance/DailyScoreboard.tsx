@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { csvCell, numeric, ratio, type Insight, type PerformanceData } from "@/lib/performance/model";
-import { activeScoreboard, score, type CampaignScore } from "@/lib/performance/scoreboard";
+import { periodScoreboard, score, type CampaignScore } from "@/lib/performance/scoreboard";
 import "./scoreboard.css";
 import ScoreboardTrend from "./ScoreboardTrend";
 
@@ -55,7 +55,7 @@ function CampaignAdSets({
   }
 
   const adSets = rankByCpl(report.adSetTotals.filter((row) =>
-    row.campaign_id === campaign.id && row.adset_id && numeric(row.spend) > 0
+    row.campaign_id === campaign.id && row.adset_id
   ), "adset_id");
   const expandedAds = expandedSet
     ? rankByCpl(data.current.filter((row) =>
@@ -84,7 +84,7 @@ function CampaignAdSets({
 
   return (
     <table className="score-assets" aria-label={`Ad set performance for ${campaign.name}`}>
-      <caption>{count(adSets.length)} ad {adSets.length === 1 ? "set" : "sets"} with spend</caption>
+      <caption>{count(adSets.length)} ad {adSets.length === 1 ? "set" : "sets"} with spend or conversions</caption>
       <thead>
         <tr>
           <th scope="col">Ad set</th>
@@ -133,7 +133,7 @@ function CampaignAdSets({
           </Fragment>
         ))}
         {!adSets.length && (
-          <tr><td colSpan={8} className="score-empty">No ad sets with spend in this period.</td></tr>
+          <tr><td colSpan={8} className="score-empty">No ad sets with spend or conversions in this period.</td></tr>
         )}
       </tbody>
       {total && (
@@ -161,7 +161,7 @@ export default function DailyScoreboard({
   expandedCampaign: string;
   setExpandedCampaign: (id: string) => void;
 }) {
-  const report = useMemo(() => activeScoreboard(data), [data]);
+  const report = useMemo(() => periodScoreboard(data), [data]);
   const selectedCampaign = report.campaigns.some((c) => c.id === campaign)
     ? campaign
     : "";
@@ -237,7 +237,7 @@ export default function DailyScoreboard({
             Spend <small>{data.account.currency}</small>
           </span>
           <strong>{money(report.total.spend)}</strong>
-          <p>Active campaigns · selected dates</p>
+          <p>Spend on the selected dates</p>
         </article>
         <article>
           <span>CPL</span>
@@ -257,17 +257,17 @@ export default function DailyScoreboard({
         <article>
           <span>Conversions</span>
           <strong>{count(report.total.conversions)}</strong>
-          <p>Meta-attributed events</p>
+          <p>By date of conversion</p>
         </article>
       </section>
       <p className="score-overview-note">
-        Currently active campaigns only. Conversions combine V2 ViewContent and
-        V3 YokeFormFill events; CPL is total spend divided by that combined
-        total.
+        Spend is counted on the day the ads ran. Conversions are counted on the
+        day the Meta event occurred, including events from paused campaigns.
+        CPL uses the combined V2 ViewContent and V3 YokeFormFill count.
       </p>
       {report.unmapped ? (
         <p className="perf-warning">
-          Some active campaigns need an event mapping. Combined conversions and
+          Some campaigns need an event mapping. Combined conversions and
           CPL are unavailable until those definitions are connected.
         </p>
       ) : null}
@@ -315,7 +315,7 @@ export default function DailyScoreboard({
             </select>
           </label>
           <span>
-            Filtering this table keeps the active-campaign overview unchanged.
+            This filter applies to the campaign table.
           </span>
         </div>
         <label className="score-search">
@@ -390,8 +390,8 @@ export default function DailyScoreboard({
                 <tr>
                   <td colSpan={6} className="score-empty">
                     {report.campaigns.length
-                      ? "No matching campaigns with spend. Try another name or date range."
-                      : "No campaign spend in this period."}
+                      ? "No matching campaigns. Try another name or date range."
+                      : "No spend or conversions in this period."}
                   </td>
                 </tr>
               ) : null}
@@ -399,9 +399,8 @@ export default function DailyScoreboard({
           </table>
         </div>
         <p className="score-note">
-          Only campaigns with spend in the selected period are shown, highest
-          first. V2/V3 labels use campaign-name version tokens; unclassified
-          campaigns remain visible. A dash means unavailable or no conversion
+          Campaigns with spend or conversions in the selected period appear here,
+          sorted by spend. V2 and V3 labels follow the campaign name. A dash means unavailable or no conversion
           denominator.
         </p>
       </section>
@@ -428,14 +427,13 @@ export default function DailyScoreboard({
           <dt>Reach & Unique Outbound CTR</dt>
           <dd>
             Read directly from Meta at the selected account/campaign and date
-            grain. The overview uses the current active-campaign set, including
-            in historical ranges. Campaign/day reach is never summed into unique
-            account/period reach; rates are never averaged.
+            grain. Meta deduplicates reach and calculates the rate across all
+            campaigns with spend or conversions in the selected period.
           </dd>
           <dt>Attribution & CRM</dt>
           <dd>
-            Meta’s ad-set attribution settings apply; dates use impression time,
-            so recent conversions may be revised. ViewContent is a V2 proxy, not
+            Meta applies each ad set’s attribution window and reports events by
+            conversion date in the ad account’s timezone. Meta may revise recent totals. ViewContent is a V2 proxy, not
             a verified person. HubSpot captures are not added to Meta events.
             CRM reconciliation can be connected separately without counting the
             same capture twice.

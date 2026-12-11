@@ -25,6 +25,7 @@ export type PerformanceData = {
   campaignId: string | null; source: 'meta' | 'demo';
   accountDaily?: Insight[]; campaignDaily?: Insight[];
   scoreboard?: {
+    // Legacy response keys used by older dashboard clients for the reporting-period scope.
     activeCampaignIds: string[]; activeTotal: Insight | null;
     accountSeries: Insight[]; campaignSeries: Insight[];
     granularity: 'hour' | 'day' | 'week'; allTime: boolean;

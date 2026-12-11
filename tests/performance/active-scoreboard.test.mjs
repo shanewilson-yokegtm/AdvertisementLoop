@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { loader } from "./load.mjs";
 const load = loader();
-const { activeScoreboard } = load("src/lib/performance/scoreboard.ts");
+const { periodScoreboard } = load("src/lib/performance/scoreboard.ts");
 const { loadMetaScoreboard } = load("src/lib/server/meta-scoreboard.ts");
 const { dateInZone, shiftDay } = load("src/lib/performance/model.ts");
 const rate = (n) => [{ action_type: "outbound_click", value: String(n) }];
@@ -23,7 +23,7 @@ const row = (id, from, to = from) => ({
   actions: [
     {
       action_type: "offsite_conversion.fb_pixel_view_content",
-      value: id === "2" ? "900" : "2",
+      value: id === "2" ? "3" : "2",
     },
   ],
   conversions: [
@@ -40,59 +40,61 @@ function fixture(granularity = "day") {
     range: { from, to: today },
     campaigns: campaignInventory,
     campaignTotals: campaignInventory.map((c) => row(c.id, from, today)),
-    accountTotal: { spend: "1200", reach: "9999" },
+    accountTotal: { spend: "1200", reach: "180", unique_outbound_clicks_ctr: rate(1.5) },
     campaignId: null,
     yokeFormFill: {
       metric: "conversions",
       actionType: "offsite_conversion.fb_pixel_custom.YokeFormfill",
     },
     scoreboard: {
-      activeCampaignIds: ["1", "3"],
-      activeTotal: {
-        spend: "300",
-        reach: "120",
-        unique_outbound_clicks_ctr: rate(1.5),
-      },
       accountSeries: [
         {
           date_start: from,
           date_stop: from,
-          spend: "300",
+          spend: "1200",
           reach: "85",
           unique_outbound_clicks_ctr: rate(2),
         },
       ],
-      campaignSeries: [row("1", from), row("3", from)],
+      campaignSeries: campaignInventory.map((c) => row(c.id, from)),
       granularity,
       currentHour: 4,
       trendError: null,
     },
   };
 }
-test("overview has one blended total across active campaigns, excludes paused data and keeps exact deduplicated metrics", () => {
-  const report = activeScoreboard(fixture());
+test("cards and trend include paused campaigns with period spend and keep Meta’s deduplicated metrics", () => {
+  const report = periodScoreboard(fixture());
   assert.deepEqual(report.total, {
-    spend: 300,
-    conversions: 6,
-    cpl: 50,
-    reach: 120,
+    spend: 1200,
+    conversions: 9,
+    cpl: 1200 / 9,
+    reach: 180,
     uniqueOutboundCtr: 1.5,
   });
   assert.equal(report.campaigns.length, 3);
-  assert.equal(report.activeCount, 2);
   assert.equal(report.points.length, 7);
-  assert.equal(report.points[0].conversions, 6);
+  assert.equal(report.points[0].conversions, 9);
   assert.equal(report.points[0].reach, 85);
 });
 test("weekly intervals use provider weekly reach/CTR and a partial final week, never sums of daily unique metrics", () => {
   const data = fixture("week");
   data.range.to = shiftDay(data.range.from, 9);
-  const report = activeScoreboard(data);
+  const report = periodScoreboard(data);
   assert.equal(report.points.length, 2);
   assert.equal(report.points[0].to, shiftDay(data.range.from, 6));
   assert.equal(report.points[1].to, data.range.to);
   assert.equal(report.points[0].reach, 85);
   assert.equal(report.points[0].uniqueOutboundCtr, 2);
+});
+test("historical campaigns absent from current inventory keep their period mapping in the trend", () => {
+  const data = fixture();
+  data.campaigns = [];
+  data.scoreboard.campaignSeries = data.scoreboard.campaignSeries.map(({ campaign_name, ...row }) => row);
+  const report = periodScoreboard(data);
+  assert.equal(report.campaigns.length, 3);
+  assert.equal(report.total.conversions, 9);
+  assert.equal(report.points[0].conversions, 9);
 });
 test("hourly spend keeps future hours blank and unsupported metrics unavailable", () => {
   const data = fixture("hour");
@@ -104,7 +106,7 @@ test("hourly spend keeps future hours blank and unsupported metrics unavailable"
       hourly_stats_aggregated_by_advertiser_time_zone: "02:00:00 - 02:59:59",
     },
   ];
-  const report = activeScoreboard(data);
+  const report = periodScoreboard(data);
   assert.equal(report.points.length, 24);
   assert.equal(report.points[2].spend, 12);
   assert.equal(report.points[0].spend, 0);
@@ -112,16 +114,16 @@ test("hourly spend keeps future hours blank and unsupported metrics unavailable"
   assert.equal(report.points[5].future, true);
   assert.equal(report.points[2].conversions, null);
   assert.equal(report.points[2].reach, null);
-  assert.equal(report.total.conversions, 6);
+  assert.equal(report.total.conversions, 9);
 });
-test("unmapped active conversions and a failed trend never become plausible zero metrics", () => {
+test("unmapped conversions and a failed trend never become plausible zero metrics", () => {
   const data = fixture();
   data.yokeFormFill = null;
   data.scoreboard.trendError = "Unavailable";
-  const report = activeScoreboard(data);
+  const report = periodScoreboard(data);
   assert.equal(report.total.conversions, null);
   assert.equal(report.total.cpl, null);
-  assert.equal(report.total.spend, 300);
+  assert.equal(report.total.spend, 1200);
   assert.deepEqual(report.points, []);
 });
 function provider(
@@ -186,7 +188,7 @@ function provider(
       if (q.has("after"))
         return Response.json({ data: [setRow("2", "historical", "0.01")] });
       return Response.json({
-        data: [setRow("3", "current", "40"), setRow("3", "zero", "0.00")],
+        data: [setRow("3", "current", "40"), { ...setRow("3", "zero", "0.00"), actions: [], conversions: [] }],
         paging: { next: "next", cursors: { after: "second-page" } },
       });
     }
@@ -206,7 +208,7 @@ function provider(
           {
             date_start: range.since,
             date_stop: range.until,
-            spend: "300",
+            spend: "1200",
             reach: "120",
             unique_outbound_clicks_ctr: rate(1.5),
           },
@@ -220,7 +222,7 @@ function provider(
   };
 }
 const config = { accountId: "123", version: "v26.0", token: "fixture-private" };
-test("server queries weekly all-time history and the exact active set; lifetime reporting is not clipped to 93 days", async () => {
+test("server queries weekly all-time history and all campaigns with period spend; lifetime reporting is not clipped to 93 days", async () => {
   const seen = [];
   const data = await loadMetaScoreboard(
     config,
@@ -230,16 +232,13 @@ test("server queries weekly all-time history and the exact active set; lifetime 
   );
   assert.equal(data.range.from, shiftDay(today, -300));
   assert.equal(data.scoreboard.granularity, "week");
-  assert.equal(activeScoreboard(data).total.cpl, 50);
+  assert.equal(periodScoreboard(data).total.cpl, 1200 / 9);
   const queries = seen.filter((u) => u.pathname.endsWith("/insights"));
   assert.ok(
     queries.some((u) => u.searchParams.get("date_preset") === "maximum" && !u.searchParams.has("filtering")),
   );
   for (const u of queries.filter((u) => u.searchParams.has("filtering") && ["account", "campaign"].includes(u.searchParams.get("level"))))
-    assert.deepEqual(JSON.parse(u.searchParams.get("filtering"))[0].value, [
-      "1",
-      "3",
-    ]);
+    assert.deepEqual(JSON.parse(u.searchParams.get("filtering"))[0].value, ["1", "2", "3"]);
   assert.equal(
     queries.filter(
       (u) =>
@@ -261,7 +260,7 @@ test("server queries weekly all-time history and the exact active set; lifetime 
   assert.deepEqual(JSON.parse(assets.get("time_range")), { since: data.range.from, until: data.range.to });
   assert.equal(assets.has("time_increment"), false);
   assert.equal(assets.has("breakdowns"), false);
-  assert.equal(assets.get("action_report_time"), "impression");
+  assert.ok(queries.every((u) => u.searchParams.get("action_report_time") === "conversion"));
   assert.equal(assets.get("use_unified_attribution_setting"), "true");
   const assetFields = assets.get("fields").split(",");
   for (const field of ["campaign_id", "ad_id", "ad_name", "adset_name", "impressions", "spend", "inline_link_clicks", "actions", "conversions"])
@@ -278,7 +277,7 @@ test("unavailable asset rows preserve the campaign totals and trend", async () =
   assert.equal(data.scoreboard.adSetError, null);
   assert.equal(data.scoreboard.adSetTotals.length, 2);
   assert.equal(data.scoreboard.trendError, null);
-  assert.equal(activeScoreboard(data).total.spend, 300);
+  assert.equal(periodScoreboard(data).total.spend, 1200);
 });
 test("ad sets follow the requested custom window independently of asset and overview reads", async () => {
   const range = { from: shiftDay(today, -27), to: shiftDay(today, -19) };
@@ -296,7 +295,7 @@ test("ad sets follow the requested custom window independently of asset and over
   assert.match(failed.scoreboard.adSetError, /reporting limit/);
   assert.equal(failed.scoreboard.assetError, null);
   assert.equal(failed.current.length, 3);
-  assert.equal(activeScoreboard(failed).total.spend, 300);
+  assert.equal(periodScoreboard(failed).total.spend, 1200);
 });
 test("today uses actual advertiser-timezone hourly spend, and trend errors preserve valid totals", async () => {
   const seen = [];
@@ -320,9 +319,9 @@ test("today uses actual advertiser-timezone hourly spend, and trend errors prese
     provider([], { failTrend: true }),
   );
   assert.match(partial.scoreboard.trendError, /limit/);
-  assert.equal(activeScoreboard(partial).total.spend, 300);
+  assert.equal(periodScoreboard(partial).total.spend, 1200);
 });
-test("missing campaign status fails explicitly; zero active campaigns never sends an empty IN filter", async () => {
+test("missing campaign status fails explicitly; empty campaign spend never sends an empty IN filter", async () => {
   await assert.rejects(
     loadMetaScoreboard(
       config,
@@ -339,7 +338,7 @@ test("missing campaign status fails explicitly; zero active campaigns never send
     false,
     provider(seen, { empty: true }),
   );
-  assert.equal(activeScoreboard(data).total.spend, 0);
+  assert.equal(periodScoreboard(data).total.spend, 0);
   assert.equal(
     seen.some((u) => u.searchParams.has("filtering")),
     false,
@@ -352,10 +351,6 @@ test("zero-spend inventory does not populate the scoreboard or trigger unknown c
     ...data.campaigns,
     { id: "4", name: "Trial ABO Broad", effective_status: "ACTIVE" },
   ];
-  data.scoreboard.activeCampaignIds = [
-    ...data.scoreboard.activeCampaignIds,
-    "4",
-  ];
   data.campaignTotals = [
     ...data.campaignTotals,
     {
@@ -367,15 +362,14 @@ test("zero-spend inventory does not populate the scoreboard or trigger unknown c
       date_stop: data.range.to,
     },
   ];
-  const report = activeScoreboard(data);
+  const report = periodScoreboard(data);
   assert.equal(
     report.campaigns.some((c) => c.id === "4"),
     false,
   );
-  assert.equal(report.activeCount, 2);
   assert.equal(report.unmapped, false);
-  assert.equal(report.total.conversions, 6);
-  assert.equal(report.total.cpl, 50);
+  assert.equal(report.total.conversions, 9);
+  assert.equal(report.total.cpl, 1200 / 9);
   assert.equal(
     report.campaigns.some((c) => c.status === "PAUSED"),
     true,
@@ -417,18 +411,17 @@ test("server derives aggregate membership from positive spend in the selected pe
     false,
     transport,
   );
-  assert.deepEqual(data.scoreboard.activeCampaignIds, ["1", "3"]);
+  assert.deepEqual(data.scoreboard.activeCampaignIds, ["1", "2", "3"]);
   assert.equal(
     data.campaignTotals.some((r) => r.campaign_id === "4"),
     false,
   );
   for (const url of seen.filter((u) => u.searchParams.has("filtering"))) {
-    const expected = ["ad", "adset"].includes(url.searchParams.get("level")) ? ["1", "2", "3"] : ["1", "3"];
-    assert.deepEqual(JSON.parse(url.searchParams.get("filtering"))[0].value, expected);
+    assert.deepEqual(JSON.parse(url.searchParams.get("filtering"))[0].value, ["1", "2", "3"]);
   }
 });
 
-test("a period with no campaign spend gives an empty scoreboard and does not query unfiltered aggregate totals", async () => {
+test("a period with neither spend nor conversions gives an empty scoreboard and does not query unfiltered aggregate totals", async () => {
   const seen = [];
   const base = provider(seen);
   const transport = async (input) => {
@@ -439,7 +432,7 @@ test("a period with no campaign spend gives an empty scoreboard and does not que
       url.pathname.endsWith("/insights") &&
       url.searchParams.get("level") === "campaign"
     )
-      body.data = body.data.map((r) => ({ ...r, spend: "0.00" }));
+      body.data = body.data.map((r) => ({ ...r, spend: "0.00", actions: [], conversions: [] }));
     return Response.json(body, { status: response.status });
   };
   const data = await loadMetaScoreboard(
@@ -448,7 +441,7 @@ test("a period with no campaign spend gives an empty scoreboard and does not que
       false,
       transport,
     ),
-    report = activeScoreboard(data);
+    report = periodScoreboard(data);
   assert.deepEqual(report.campaigns, []);
   assert.equal(report.total.spend, 0);
   assert.equal(report.total.cpl, null);
