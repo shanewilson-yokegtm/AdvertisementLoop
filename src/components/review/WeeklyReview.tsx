@@ -75,10 +75,8 @@ function Row({ c, review, canEdit, busy, onSave }: { c: Candidate; review: Revie
         <dt>Formfills</dt><dd>{num(c.metrics.formfills)} <small>{money(c.costs[0].value, currency)}</small></dd>
         <dt>Signups</dt><dd>{num(c.metrics.signups)} <small>{money(c.costs[1].value, currency)}</small></dd>
         <dt>New contacts</dt><dd>{num(c.metrics.identifiableNew)} <small>{money(c.costs[2].value, currency)}</small></dd>
-        <dt>Buyer fit</dt><dd>{num(c.metrics.fit)} <small>{money(c.costs[3].value, currency)}</small></dd>
         <dt>Not fit</dt><dd>{num(c.metrics.notFit)}</dd>
-        <dt>Unknown fit</dt><dd>{num(c.metrics.unknownFit)}</dd>
-        <dt>Activation</dt><dd><small>Not counted</small></dd>
+        <dt>Buyer quality</dt><dd><small>Pending · platform data</small></dd>
       </dl>
     </div>
     <div className="wr-decide">
@@ -176,10 +174,8 @@ export default function WeeklyReview() {
         <div><dt>Formfills</dt><dd>{num(r.totals.formfills)}</dd></div>
         <div><dt>Signups</dt><dd>{num(r.totals.signups)}</dd></div>
         <div><dt>New contacts</dt><dd>{num(r.totals.identifiableNew)}</dd></div>
-        <div><dt>Buyer fit</dt><dd>{num(r.totals.fit)}</dd></div>
-        <div><dt>Unknown fit</dt><dd>{num(r.totals.unknownFit)}</dd></div>
+        <div><dt>Buyer quality</dt><dd title={r.activation.reason}>Pending</dd></div>
         <div><dt>Unmatched signups</dt><dd>{num(r.unmatched?.signups)}</dd></div>
-        <div><dt>Activation</dt><dd title={r.activation.reason}>Not counted</dd></div>
       </dl>
       {r.changes.length ? <>
         <div className="wr-section"><h2>Since last review</h2><span className="muted small">{r.changesSince ? stamp(r.changesSince, tz) : ''}</span></div>
@@ -188,7 +184,7 @@ export default function WeeklyReview() {
       <div className="wr-section"><h2>Lineup</h2><span className="muted small">{r.plan.label}</span><span className="chip plain">{r.actions.length} planned · none sent</span></div>
       <div className="wr-groups">{r.groups.map(g => <Group key={`${g.key}:${g.budget?.amountMinor}:${g.budget?.type}`} g={g} review={r} canEdit={!!data?.canEdit} busy={busy} onSave={onSave} />)}</div>
       {r.candidates[0] ? <ul className="wr-legend" aria-label="Cost denominators" style={{ marginTop: 20 }}>{r.candidates[0].costs.map(c => <li key={c.key}><b>{c.label}</b> = spend ÷ {c.denominator}</li>)}
-        {r.sources.find(s => s.key === 'signups')?.detail ? <li><b>Buyer fit</b> = {r.sources.find(s => s.key === 'signups')!.detail}</li> : null}</ul> : null}
+        <li><b>Buyer quality</b> = got through to the platform · not reported yet</li></ul> : null}
       <div className="wr-section"><h2>To decide</h2><span className="chip plain">{open.length}</span></div>
       {open.length ? <ul className="wr-list">{open.map(row)}</ul> : <p className="muted">{r.candidates.length ? 'All decided' : 'No ads with spend'}</p>}
       {done.length ? <><div className="wr-section"><h2>Decided</h2><span className="chip plain">{done.length}</span></div><ul className="wr-list">{done.map(row)}</ul></> : null}

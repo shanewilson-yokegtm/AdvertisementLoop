@@ -19,7 +19,9 @@ Call the Yoke Ad Studio tool `weekly_review` with no week (last completed Monday
 
 ## 2. Decide what to propose
 
-Start from buyers, not signups. For each ad with spend, cost per fit buyer = spend / fit; cost per signup = spend / signups. Fit uses the tracker's rule; it is not confirmed by the team, so say so when fit decides a proposal. Activation is never counted.
+Buyer quality is **who gets through to the platform**. That data is not reported yet, so you do not know which signups are buyers. Do not label a signup or an ad fit, not fit or likely buyer, and do not infer quality from self-reported role, title or enrichment. Those are recorded facts, not a verdict.
+
+Until platform data is reported, decide on what is measured: cost per signup (spend / tracker signups) and cost per formfill (spend / Meta formfills). Say plainly in the analysis that these are lead-cost numbers and that buyer quality is pending. Activation is never counted.
 
 Then propose the fewest actions that change the outcome:
 
@@ -44,7 +46,7 @@ Rules:
 
 Call `weekly_review_brief` with the packet's `revision`, a new `requestKey` (reuse it if the response is lost), `analysis` as two paragraphs, and the proposals.
 
-- Paragraph 1: what happened -- spend, signups, fit buyers, and the one comparison that matters most.
+- Paragraph 1: what happened -- spend, signups, cost per signup, and the one comparison that matters most. Note that buyer quality is pending.
 - Paragraph 2: what you propose and why, in the same order as the cards.
 - Write `--`, never an em dash. Plain words, no hype.
 

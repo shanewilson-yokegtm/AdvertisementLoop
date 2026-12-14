@@ -33,33 +33,21 @@ function inPlay(r: ReviewState, props: Proposal[]) {
 function median(xs: number[]) { const s = [...xs].sort((a, b) => a - b); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : null; }
 
 function Charts({ r, rows }: { r: ReviewState; rows: Candidate[] }) {
-  if (!rows.length || r.totals.fit == null) return null;
-  const per = (c: Candidate) => ({ su: c.metrics.spend / (c.metrics.signups || NaN), fb: c.metrics.fit ? c.metrics.spend / c.metrics.fit : NaN });
+  if (!rows.length) return null;
+  const su = (c: Candidate) => c.metrics.spend / (c.metrics.signups || NaN);
   const med = median(r.candidates.filter(c => c.metrics.signups).map(c => c.metrics.spend / c.metrics.signups!));
-  const max = Math.max(...rows.map(c => { const p = per(c); return Number.isFinite(p.fb) ? p.fb : p.su; }), med || 0) * 1.08;
-  const pct = (v: number) => `${(Math.min(v, max) / max * 100).toFixed(2)}%`; const most = Math.max(...rows.map(c => c.metrics.signups || 0));
-  return <>
-    <section className="dk-fig" aria-labelledby="dk-f1">
-      <h3 id="dk-f1">Signups vs buyers</h3>
-      <p className="sub">Spend ÷ signups, and spend ÷ fit buyers</p>
-      {rows.map(c => { const p = per(c); return <div className="dk-row" key={c.key}><div className="nm">{c.name}<small>{c.format === 'video' ? 'Video' : 'Static'}</small></div>
-        <div className="dk-track" role="img" aria-label={`${c.name}: ${money(p.su, r.currency)} per signup, ${Number.isFinite(p.fb) ? money(p.fb, r.currency) : 'no fit buyers'} per fit buyer`}>
-          <i className="axis" />{med ? <i className="med" style={{ left: pct(med) }} /> : null}
-          {Number.isFinite(p.fb) ? <i className="gap" style={{ left: pct(p.su), width: `calc(${pct(p.fb)} - ${pct(p.su)})` }} /> : null}
-          <i className="pt dk-su" style={{ left: pct(p.su) }} />{Number.isFinite(p.fb) ? <i className="pt dk-buy" style={{ left: pct(p.fb) }} /> : null}
-          <span className="lb" style={{ left: `min(${pct(Number.isFinite(p.fb) ? p.fb : p.su)}, calc(100% - 40px))` }}>{Number.isFinite(p.fb) ? money(p.fb, r.currency) : 'No fit'}</span></div></div>; })}
-      <div className="dk-key"><span><i className="sw ring" />Per signup</span><span><i className="sw" />Per fit buyer</span>{med ? <span><i className="dash" />Median per signup · {money(med, r.currency)}</span> : null}</div>
-    </section>
-    <section className="dk-fig" aria-labelledby="dk-f2">
-      <h3 id="dk-f2">Who signed up</h3>
-      <p className="sub">Tracker signups by buyer fit</p>
-      {rows.map(c => { const t = c.metrics.signups || 0, f = c.metrics.fit || 0, no = c.metrics.notFit || 0, u = c.metrics.unknownFit || 0; return <div className="dk-row" key={c.key}><div className="nm">{c.name}</div>
-        <div><div className="dk-bar" role="img" aria-label={`${t} signups: ${f} fit, ${no} not fit, ${u} unknown`} style={{ width: `${t / most * 100}%` }}>
-          <i className="fit" style={{ width: `${f / t * 100}%` }} /><i className="no" style={{ width: `${no / t * 100}%` }} /><i className="unk" style={{ width: `${u / t * 100}%` }} /></div>
-          <div className="n">{t} signups · {f} fit · {u} unknown</div></div></div>; })}
-      <div className="dk-key"><span><i className="sw fit" />Fit</span><span><i className="sw no" />Not fit</span><span><i className="sw unk" />Unknown</span></div>
-    </section>
-  </>;
+  const max = Math.max(...rows.map(su).filter(Number.isFinite), med || 0) * 1.1;
+  const pct = (v: number) => `${(Math.min(v, max) / max * 100).toFixed(2)}%`;
+  return <section className="dk-fig" aria-labelledby="dk-f1">
+    <h3 id="dk-f1">Cost per signup</h3>
+    <p className="sub">Spend ÷ tracker signups · buyer quality pending</p>
+    {rows.map(c => { const v = su(c); return <div className="dk-row" key={c.key}><div className="nm">{c.name}<small>{c.format === 'video' ? 'Video' : 'Static'} · {c.metrics.signups} signups</small></div>
+      <div className="dk-track" role="img" aria-label={`${c.name}: ${money(v, r.currency)} per signup`}>
+        <i className="axis" />{med ? <i className="med" style={{ left: pct(med) }} /> : null}
+        <i className="gap" style={{ left: 0, width: pct(v) }} /><i className="pt dk-buy" style={{ left: pct(v) }} />
+        <span className="lb" style={{ left: `min(${pct(v)}, calc(100% - 40px))` }}>{money(v, r.currency)}</span></div></div>; })}
+    {med ? <div className="dk-key"><span><i className="dash" />Median · {money(med, r.currency)}</span></div> : null}
+  </section>;
 }
 
 function Card({ p, canEdit, busy, onChoose }: { p: Proposal; canEdit: boolean; busy: boolean; onChoose: (id: string, c: 'approve' | 'skip' | null) => void }) {

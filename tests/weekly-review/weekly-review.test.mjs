@@ -61,7 +61,7 @@ test('performance and buyer quality share a row, with a labelled denominator for
   const { db } = await database(); const { review } = await refresh(db); const foil = cand(review, AD.foilVideo);
   assert.deepEqual([foil.metrics.spend, foil.metrics.formfills, foil.metrics.signups, foil.metrics.identifiableNew, foil.metrics.fit, foil.metrics.unknownFit], [200, 12, 9, 7, 4, 4]);
   assert.deepEqual(foil.costs.map(c => [c.label, c.denominator, c.value]), [['Per formfill', 'Meta-attributed YokeFormfill events', 16.67], ['Per signup', 'Deduplicated tracker signups', 22.22],
-    ['Per new contact', 'New identifiable contacts', 28.57], ['Per fit buyer', 'In-house buyer fit', 50]]);
+    ['Per new contact', 'New identifiable contacts', 28.57]]);
   assert.equal(foil.metrics.activation, null); assert.equal(review.activation.counted, false);
   assert.deepEqual([review.unmatched.signups, review.unmatched.unknownFit], [3, 3]);
   assert.equal(cand(review, AD.busy).costs[1].value, null);
@@ -97,7 +97,7 @@ async function replay(db) {
   const ids = await save(db, creator, { expectedRevision: 1, requestKey: 'replay-identities', plan: WINNERS_PLAN, identities: [
     { adId: AD.foilVideo, folderId: FOLDER.foil, note: 'Foil packet video' }, { adId: AD.c07Motion, folderId: FOLDER.c07, note: 'Newer C07 motion' }, { adId: AD.outputVideo, folderId: FOLDER.output, note: 'Nov 23 Output video' }] });
   return save(db, creator, { expectedRevision: ids.review.revision, requestKey: 'replay-dec-7-picks', decisions: [
-    pick(AD.foilVideo, 'promote', 'Lowest cost per signup with four fit buyers', 'winners', { variable: 'Offer framing', revisitOn: '2026-12-14' }),
+    pick(AD.foilVideo, 'promote', 'Lowest cost per signup', 'winners', { variable: 'Offer framing', revisitOn: '2026-12-14' }),
     pick(AD.c07Motion, 'promote', 'Newer motion beat the Nov 23 cut', 'winners', { revisitOn: '2026-12-14' }),
     pick(AD.outputVideo, 'promote', 'Steady signups at median cost', 'winners', { revisitOn: '2026-12-14' }),
     pick(AD.doesItAll, 'keep_benchmark', 'Returning benchmark for the next flight', 'experiments'),

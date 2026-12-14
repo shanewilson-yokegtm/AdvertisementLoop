@@ -9,7 +9,7 @@ This release reports and saves decisions. It never changes spend or delivery. Pl
 - **Loads the saved review first**, then re-reads inputs in the background. Identical inputs write nothing: no new revision, no duplicate action.
 - **Shows each ad that spent in the week**, including ads whose ad set has since ended or paused.
 - **Keeps identity exact.** Each row carries its Meta ad, creative and ad set IDs. A Library folder is linked only by a publication receipt from this app or a person's saved verification. Names produce suggestions, never a match. An unresolved row shows one identification task and cannot be staged.
-- **Puts delivery and buyer quality on one row.** Every cost names its denominator. Unmatched signups and unknown buyer fit are shown, not hidden. Activation is not counted until a source and definition are verified.
+- **Puts delivery and buyer quality on one row.** Every cost names its denominator. Unmatched signups are shown, not hidden. Buyer quality shows **Pending**. Activation is not counted until a source and definition are verified.
 - **Saves decisions with their evidence**: action, rationale, variable tested, revisit date, exact objects, and the numbers at the time. Later evidence flags the row; it does not change the decision.
 - **Holds a shared budget once**, on the lineup group at the ad-set level.
 - **Keeps the last good snapshot** when a source fails, with its date.
@@ -40,9 +40,9 @@ Set these in the server's secret store. None belong in this repository.
 
 A source with no live read uses a saved snapshot from `weekly_review_fixtures` (admin only, `POST /api/weekly-review/fixtures`) and is labelled **Fixture** on every row it feeds. With neither, it shows **Not connected**.
 
-## Buyer fit, rule v1
+## Buyer quality
 
-An explicit `Buyer fit` column in the tracker wins. Without one: an in-house role (GTM Engineer / RevOps, Founder / small team, Sales leader) with Verified or Likely enrichment is fit; Agency is not fit; everything else is unknown. Only per-ad counts are stored. No names, emails or record IDs are kept.
+Buyer quality means **who gets through to the platform**. That data is not reported yet, so every row shows buyer quality as **Pending**, and proposals are decided on cost per signup and cost per formfill. The review never labels a signup or an ad fit or not fit, and never infers quality from the role picked on the form or from enrichment. The team defines the buyer-quality rule once platform data is reported. Only per-ad counts are stored. No names, emails or record IDs are kept.
 
 ## Before a hosted release
 

@@ -39,6 +39,8 @@ export type Decision = { adId: string; action: Action; rationale: string; variab
   objects: { adId: string; creativeId: string | null; adSetId: string; campaignId: string; libraryFolderId: string | null; libraryVersions: LibraryVersion[] };
   evidence: { hash: string; spend: number; formfills: number | null; signups: number | null; fit: number | null } };
 export type Blocker = { kind: 'landing_page' | 'tracking' | 'identity' | 'budget' | 'settings'; severity: 'blocker' | 'note'; label: string; detail: string | null };
+/** The team judges buyers by who gets through to the platform. Until that is reported, decisions rest on cost per signup and per formfill. */
+export const BUYER_QUALITY = 'Buyer quality = got through to the platform · not reported yet';
 export type Cost = { key: 'formfill' | 'signup' | 'identifiable' | 'fit'; label: string; denominator: string; count: number | null; value: number | null };
 export type Candidate = {
   key: string; name: string; format: MetaAd['format']; status: string; delivering: boolean;
@@ -144,11 +146,10 @@ export function derive(state: ReviewState, now: string): ReviewState {
       { key: 'formfill', label: 'Per formfill', denominator: `Meta-attributed ${meta?.formfill?.name || 'YokeFormfill'} events`, count: ad.formfills, value: ad.formfills ? round2(ad.spend / ad.formfills) : null },
       { key: 'signup', label: 'Per signup', denominator: 'Deduplicated tracker signups', count: quality?.signups ?? null, value: quality?.signups ? round2(ad.spend / quality.signups) : null },
       { key: 'identifiable', label: 'Per new contact', denominator: 'New identifiable contacts', count: quality?.identifiableNew ?? null, value: quality?.identifiableNew ? round2(ad.spend / quality.identifiableNew) : null },
-      { key: 'fit', label: 'Per fit buyer', denominator: 'In-house buyer fit', count: quality?.fit ?? null, value: quality?.fit ? round2(ad.spend / quality.fit) : null },
     ];
     const cps = costs[1].value, cpf = costs[0].value; const evidence: string[] = [`${money(ad.spend, currency)} spend`];
     if (ad.formfills != null) evidence.push(`${ad.formfills} formfills`);
-    if (quality) evidence.push(`${quality.signups} signups`, `${quality.fit} fit · ${quality.unknownFit} unknown`);
+    if (quality) evidence.push(`${quality.signups} signups`);
     if (cps != null && medianCps != null) evidence.push(`${money(cps, currency)} per signup · median ${money(medianCps, currency)}`);
     else if (cpf != null && medianCpf != null) evidence.push(`${money(cpf, currency)} per formfill · median ${money(medianCpf, currency)}`);
     if (ended) evidence.push(`Ad set ended ${set!.endTime!.slice(0, 10)}`);
@@ -224,7 +225,7 @@ export function derive(state: ReviewState, now: string): ReviewState {
       identifiableNew: sum(c => c.metrics.identifiableNew), fit: sum(c => c.metrics.fit), unknownFit: sum(c => c.metrics.unknownFit) },
     unmatched: signups ? { signups: signups.unmatched.signups, newContacts: signups.unmatched.newContacts, unknownFit: signups.unmatched.unknownFit, reasons: signups.unmatched.reasons,
       otherAds: others.map(o => ({ adId: o.adId, label: o.label, signups: o.signups })) } : null,
-    activation: { counted: false, reason: 'No verified source or definition' } };
+    activation: { counted: false, reason: BUYER_QUALITY } };
 }
 
 export function defaultPlan(key: ReviewKey, meta: MetaInput | null, currency: string | null): Plan {
@@ -267,7 +268,7 @@ export function compact(state: ReviewState, appUrl: string, checkedAt: string | 
   // Drop nulls and empty lists so the packet stays small enough to read in one turn.
   const lean = <T extends Record<string, unknown>>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null && !(Array.isArray(v) && !v.length))) as Partial<T>;
   const row = (c: Candidate) => lean({ adId: c.key, name: c.name, format: c.format, creativeId: c.ids.creativeId, adSetId: c.ids.adSetId, status: c.status, adSetEnded: c.budget.ended,
-    spend: c.metrics.spend, formfills: c.metrics.formfills, signups: c.metrics.signups, newIdentifiable: c.metrics.identifiableNew, fit: c.metrics.fit, unknownFit: c.metrics.unknownFit,
+    spend: c.metrics.spend, formfills: c.metrics.formfills, signups: c.metrics.signups, newIdentifiable: c.metrics.identifiableNew,
     costPerSignup: c.costs[1].value, costPerFormfill: c.costs[0].value, landingUrl: c.landingUrl,
     identity: c.identity.status === 'verified' ? { status: 'verified', folder: c.identity.folderName, versions: c.identity.versions.map(v => v.versionId) } : { status: 'unresolved', nameMatches: c.identity.suggestions.map(s => s.folderId) },
     copyOf: c.copyOf?.adId || null, copies: c.copies.map(x => x.adId), fixture: c.rowSources.delivery === 'fixture' || c.rowSources.quality === 'fixture' ? true : null,
@@ -276,7 +277,7 @@ export function compact(state: ReviewState, appUrl: string, checkedAt: string | 
     reviewId: state.id, revision: state.revision, week: `${state.key.weekStart}..${state.key.weekEnd}`, timezone: state.key.timezone, accountId: state.key.accountId, scope: state.key.scope,
     currency: state.currency, cutoff: state.cutoff, checkedAt, appUrl: `${appUrl.replace(/\/$/, '')}/review?week=${state.key.weekStart}`,
     sources: state.sources.map(s => ({ source: s.label, mode: s.mode, status: s.status, asOf: s.asOf, detail: s.detail, error: s.error })),
-    totals: state.totals, activation: state.activation, costDenominators: Object.fromEntries((state.candidates[0]?.costs || []).map(c => [c.label, c.denominator])),
+    totals: { ...state.totals, fit: undefined, unknownFit: undefined }, buyerQuality: BUYER_QUALITY, activation: state.activation, costDenominators: Object.fromEntries((state.candidates[0]?.costs || []).map(c => [c.label, c.denominator])),
     remaining: state.candidates.filter(c => !decided.has(c.key)).map(c => ({ ...row(c), proposed: { action: c.proposal.action, evidence: c.proposal.evidence, variable: c.proposal.variable, revisitOn: c.proposal.revisitOn } })),
     decided: state.candidates.filter(c => decided.has(c.key)).map(c => { const d = decided.get(c.key)!; return { ...row(c), decision: { action: d.action, rationale: d.rationale, variable: d.variable, revisitOn: d.revisitOn, group: d.groupKey, by: d.decidedBy.name, at: d.decidedAt, objects: d.objects }, newEvidence: c.newEvidence }; }),
     plan: { label: state.plan.label, groups: state.groups.map(g => ({ key: g.key, name: g.name, budget: g.budget ? { ...g.budget, note: 'One shared budget at the ad-set level' } : null, adSetId: g.adSetId, adIds: g.adIds, note: g.note })) },
@@ -285,6 +286,6 @@ export function compact(state: ReviewState, appUrl: string, checkedAt: string | 
         adIds: p.adIds, adSetId: p.adSetId, budget: p.budget, live: p.live, choice: p.choice, changed: p.changed || null, locked: !!p.lockedAt, source: p.source })) } : null,
     workOrders: ((state as any).workOrders || []).map((w: any) => lean({ id: w.id, agent: w.agent, title: w.title, target: w.target, status: w.status, live: w.live, dueOn: w.dueOn, result: w.result })),
     plannedActions: state.actions, unmatchedSignups: state.unmatched, changesSinceLastReview: { since: state.changesSince, changes: state.changes }, previousWeek: state.previous,
-    instructions: 'If `brief` is set, lead with its analysis and proposals: that is the week\'s decision. Change, add or drop a proposal with weekly_review_align when the person asks, and record approve or skip only when the person states it. Live changes are authorized by a person in the app, never through Claude. Otherwise summarize `remaining` first. Save a choice only when the person states it, with weekly_review_save and this revision. A name never identifies an ad: use adId. Rows marked fixture come from a saved snapshot, not a live read. This review reports and saves decisions; it cannot change spend or delivery.',
+    instructions: 'Buyer quality is who gets through to the platform, which is not reported yet: never label a signup or an ad fit or not fit, and do not infer quality from self-reported role or enrichment. Rank on cost per signup and per formfill, and say quality is pending. If `brief` is set, lead with its analysis and proposals: that is the week\'s decision. Change, add or drop a proposal with weekly_review_align when the person asks, and record approve or skip only when the person states it. Live changes are authorized by a person in the app, never through Claude. Otherwise summarize `remaining` first. Save a choice only when the person states it, with weekly_review_save and this revision. A name never identifies an ad: use adId. Rows marked fixture come from a saved snapshot, not a live read. This review reports and saves decisions; it cannot change spend or delivery.',
   };
 }

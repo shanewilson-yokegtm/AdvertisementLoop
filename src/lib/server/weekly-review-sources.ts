@@ -55,7 +55,8 @@ export async function readMetaWeek(config: Config, key: ReviewKey, now: Date, fe
     }).sort((a, b) => a.adId.localeCompare(b.adId)) };
 }
 
-export const FIT_RULE = 'Rule v1 · in-house role with Verified or Likely enrichment';
+/** Recorded role and enrichment only. Not buyer quality: that is who gets through to the platform, not reported yet. */
+export const FIT_RULE = 'Role and enrichment as recorded · not buyer quality';
 const IN_HOUSE = ['gtm engineer / revops', 'founder / small team', 'sales leader'];
 /** Aggregate tracker rows by recorded Meta ad ID. Names, emails and notes are read only to be discarded here. */
 export function aggregateSignups(values: string[][], key: ReviewKey, asOf: string, sourceRef: string, lastSync: string | null, mode: SignupInput['mode'] = 'live'): SignupInput {
